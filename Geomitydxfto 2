@@ -1,1 +1,1482 @@
+Imports System
+Imports System.IO
+Imports System.Globalization
+Imports System.Collections.Generic
+
+' ==========================================================
+' EXPORTADOR DXF NATIVO - INVENTOR 2020
+' ETAPA 1/7
+'
+' INICIALIZACAO E PREPARACAO GEOMETRICA
+'
+' SEM POLIGONIZACAO
+' SEM GETSTROKES
+' SEM APROXIMACAO DE CURVAS
+'
+' DXF R2000 - AC1015
+' UNIDADE: MM
+' ESCALA: 1:1
+' ==========================================================
+
+
+Dim doc As PartDocument =
+    TryCast(ThisApplication.ActiveDocument, PartDocument)
+
+If doc Is Nothing Then
+    MessageBox.Show("Abra uma peca IPT.", "DXF NATIVO")
+    Return
+End If
+
+If String.IsNullOrEmpty(doc.FullFileName) Then
+    MessageBox.Show(
+        "Salve a peca antes de exportar.",
+        "DXF NATIVO")
+    Return
+End If
+
+' ==========================================================
+' VARIAVEIS GERAIS
+' ==========================================================
+
+Dim caminho As String = ""
+Dim nome As String = ""
+
+Dim totalLoops As Integer = 0
+Dim totalArestas As Integer = 0
+Dim totalExternas As Integer = 0
+Dim totalInternas As Integer = 0
+Dim totalFalhas As Integer = 0
+Dim totalSegmentos As Integer = 0
+
+' Registra a excecao completa de cada falha para diagnostico.
+Dim diagnosticosFalhas As New List(Of String)
+
+Dim cultura As CultureInfo =
+    CultureInfo.InvariantCulture
+
+' ==========================================================
+' SISTEMA DE COORDENADAS
+' ==========================================================
+
+Dim origem As Point = Nothing
+
+Dim eixoX(2) As Double
+Dim eixoY(2) As Double
+Dim eixoZ(2) As Double
+
+Dim normal As UnitVector = Nothing
+
+' ==========================================================
+' SELECAO DA FACE
+' ==========================================================
+
+Dim face As face =
+    TryCast(
+        ThisApplication.CommandManager.Pick(
+            SelectionFilterEnum.kPartFacePlanarFilter,
+            "Selecione a face plana para exportar"),
+        face)
+
+If face Is Nothing Then Return
+
+' ==========================================================
+' VALIDAR PLANO
+' ==========================================================
+
+Dim plano As Plane =
+    TryCast(face.Geometry, Plane)
+
+If plano Is Nothing Then
+
+    MessageBox.Show(
+        "A face selecionada nao e plana.",
+        "DXF NATIVO")
+
+    Return
+
+End If
+
+normal = plano.Normal
+
+origem = plano.RootPoint
+
+' ==========================================================
+' DEFINIR EIXO X
+' ==========================================================
+
+If Math.Abs(normal.X) < 0.9 Then
+
+    eixoX(0) = 0
+    eixoX(1) = -normal.Z
+    eixoX(2) = normal.Y
+
+Else
+
+    eixoX(0) = normal.Z
+    eixoX(1) = 0
+    eixoX(2) = -normal.X
+
+End If
+
+' ==========================================================
+' NORMALIZAR EIXO X
+' ==========================================================
+
+Dim moduloX As Double =
+    Math.Sqrt(
+        eixoX(0) * eixoX(0) +
+        eixoX(1) * eixoX(1) +
+        eixoX(2) * eixoX(2))
+
+If moduloX < 0.000000001 Then
+
+    Throw New Exception(
+        "Nao foi possivel construir o eixo X.")
+
+End If
+
+For i As Integer = 0 To 2
+    eixoX(i) /= moduloX
+Next
+
+' ==========================================================
+' DEFINIR EIXO Y
+' Y = NORMAL x X
+' ==========================================================
+
+eixoY(0) =
+    normal.Y * eixoX(2) -
+    normal.Z * eixoX(1)
+
+eixoY(1) =
+    normal.Z * eixoX(0) -
+    normal.X * eixoX(2)
+
+eixoY(2) =
+    normal.X * eixoX(1) -
+    normal.Y * eixoX(0)
+
+' ==========================================================
+' EIXO Z = NORMAL
+' ==========================================================
+
+eixoZ(0) = normal.X
+eixoZ(1) = normal.Y
+eixoZ(2) = normal.Z
+
+' ==========================================================
+' ESCOLHER PASTA
+' ==========================================================
+
+Dim dialogo As New System.Windows.Forms.FolderBrowserDialog
+
+dialogo.Description =
+    "Escolha a pasta para salvar o DXF"
+
+dialogo.SelectedPath =
+    System.IO.Path.GetDirectoryName(doc.FullFileName)
+
+dialogo.ShowNewFolderButton = True
+
+If dialogo.ShowDialog() <>
+    System.Windows.Forms.DialogResult.OK Then
+
+    Return
+
+End If
+
+nome =
+    System.IO.Path.GetFileNameWithoutExtension(
+        doc.FullFileName) & "_NATIVO.dxf"
+
+caminho =
+    System.IO.Path.Combine(dialogo.SelectedPath, nome)
+
+' ==========================================================
+' VERIFICACAO INICIAL
+' ==========================================================
+
+If face.EdgeLoops.Count = 0 Then
+
+    MessageBox.Show(
+        "A face nao possui EdgeLoops.",
+        "DXF NATIVO")
+
+    Return
+
+End If
+
+MessageBox.Show(
+    "PREPARACAO CONCLUIDA" & vbCrLf & vbCrLf &
+    "Documento: " & doc.DisplayName & vbCrLf &
+    "Loops encontrados: " & face.EdgeLoops.Count & vbCrLf &
+    "Sistema de coordenadas: XY" & vbCrLf &
+    "Unidade: mm" & vbCrLf &
+    "Escala: 1:1" & vbCrLf &
+    "Formato: DXF R2000",
+    "EXPORTADOR DXF NATIVO")
+
+' ==========================================================
+' FIM DA ETAPA 1/7
+' ==========================================================
+
+' ==========================================================
+' ETAPA 2/7
+' ESTRUTURA DXF R2000
+'
+' REQUER AS VARIAVEIS DA ETAPA 1
+' ==========================================================
+
+Dim sw As System.IO.StreamWriter = Nothing
+
+Try
+
+    sw = New System.IO.StreamWriter(
+        caminho,
+        False,
+        System.Text.Encoding.ASCII)
+
+    ' ======================================================
+    ' HEADER
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("SECTION")
+    sw.WriteLine("2")
+    sw.WriteLine("HEADER")
+
+    ' Versao DXF R2000
+
+    sw.WriteLine("9")
+    sw.WriteLine("$ACADVER")
+    sw.WriteLine("1")
+    sw.WriteLine("AC1015")
+
+    ' Unidade de desenho: milimetros
+
+    sw.WriteLine("9")
+    sw.WriteLine("$INSUNITS")
+    sw.WriteLine("70")
+    sw.WriteLine("4")
+
+    ' Escala de insercao
+
+    sw.WriteLine("9")
+    sw.WriteLine("$LUNITS")
+    sw.WriteLine("70")
+    sw.WriteLine("2")
+
+    sw.WriteLine("9")
+    sw.WriteLine("$LUPREC")
+    sw.WriteLine("70")
+    sw.WriteLine("8")
+
+    ' Finalizar HEADER
+
+    sw.WriteLine("0")
+    sw.WriteLine("ENDSEC")
+
+    ' ======================================================
+    ' TABLES
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("SECTION")
+    sw.WriteLine("2")
+    sw.WriteLine("TABLES")
+
+    ' ======================================================
+    ' TABELA LTYPE
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("TABLE")
+    sw.WriteLine("2")
+    sw.WriteLine("LTYPE")
+    sw.WriteLine("70")
+    sw.WriteLine("1")
+
+    sw.WriteLine("0")
+    sw.WriteLine("LTYPE")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbSymbolTableRecord")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbLinetypeTableRecord")
+    sw.WriteLine("2")
+    sw.WriteLine("CONTINUOUS")
+    sw.WriteLine("70")
+    sw.WriteLine("0")
+    sw.WriteLine("3")
+    sw.WriteLine("Solid line")
+    sw.WriteLine("72")
+    sw.WriteLine("65")
+    sw.WriteLine("73")
+    sw.WriteLine("0")
+    sw.WriteLine("40")
+    sw.WriteLine("0.0")
+
+    sw.WriteLine("0")
+    sw.WriteLine("ENDTAB")
+
+    ' ======================================================
+    ' TABELA LAYER
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("TABLE")
+    sw.WriteLine("2")
+    sw.WriteLine("LAYER")
+    sw.WriteLine("70")
+    sw.WriteLine("3")
+
+    ' ------------------------------------------------------
+    ' CAMADA 0
+    ' ------------------------------------------------------
+
+    sw.WriteLine("0")
+    sw.WriteLine("LAYER")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbSymbolTableRecord")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbLayerTableRecord")
+    sw.WriteLine("2")
+    sw.WriteLine("0")
+    sw.WriteLine("70")
+    sw.WriteLine("0")
+    sw.WriteLine("62")
+    sw.WriteLine("7")
+    sw.WriteLine("6")
+    sw.WriteLine("CONTINUOUS")
+
+    ' ------------------------------------------------------
+    ' CONTORNO EXTERNO
+    ' ------------------------------------------------------
+
+    sw.WriteLine("0")
+    sw.WriteLine("LAYER")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbSymbolTableRecord")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbLayerTableRecord")
+    sw.WriteLine("2")
+    sw.WriteLine("CONTORNO_EXTERNO")
+    sw.WriteLine("70")
+    sw.WriteLine("0")
+    sw.WriteLine("62")
+    sw.WriteLine("1")
+    sw.WriteLine("6")
+    sw.WriteLine("CONTINUOUS")
+
+    ' ------------------------------------------------------
+    ' CONTORNOS INTERNOS
+    ' ------------------------------------------------------
+
+    sw.WriteLine("0")
+    sw.WriteLine("LAYER")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbSymbolTableRecord")
+    sw.WriteLine("100")
+    sw.WriteLine("AcDbLayerTableRecord")
+    sw.WriteLine("2")
+    sw.WriteLine("CONTORNOS_INTERNOS")
+    sw.WriteLine("70")
+    sw.WriteLine("0")
+    sw.WriteLine("62")
+    sw.WriteLine("3")
+    sw.WriteLine("6")
+    sw.WriteLine("CONTINUOUS")
+
+    sw.WriteLine("0")
+    sw.WriteLine("ENDTAB")
+
+    ' ======================================================
+    ' FINALIZAR TABLES
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("ENDSEC")
+
+    ' ======================================================
+    ' ABRIR SECAO ENTITIES
+    ' ======================================================
+
+    sw.WriteLine("0")
+    sw.WriteLine("SECTION")
+    sw.WriteLine("2")
+    sw.WriteLine("ENTITIES")
+
+Catch ex As Exception
+
+    If sw IsNot Nothing Then
+
+        sw.Dispose()
+        sw = Nothing
+
+    End If
+
+    Throw New Exception(
+        "Erro na estrutura DXF: " & ex.Message)
+
+End Try
+
+' ==========================================================
+' FIM DA ETAPA 2/7
+'
+' IMPORTANTE:
+' NAO FECHAR O STREAMWRITER.
+' A ETAPA 3 CONTINUARA ESCREVENDO NO MESMO ARQUIVO.
+' ==========================================================
+
+' ==========================================================
+' ETAPA 3/7
+' LEITURA E CLASSIFICACAO DOS EDGELOOPS / EDGEUSES
+'
+' REQUER ETAPAS 1 E 2
+'
+' PRESERVAR:
+' - ORDEM ORIGINAL DOS LOOPS
+' - ORDEM ORIGINAL DAS ARESTAS
+' - CLASSIFICACAO NATIVA DO INVENTOR
+'
+' SEM RECONSTRUCAO GEOMETRICA
+' SEM GETSTROKES
+' ==========================================================
+
+' ==========================================================
+' ESTRUTURA PARA ARMAZENAR AS ARESTAS
+' ==========================================================
+
+Dim listaArestas As New List(Of Edge)
+
+' Cada EdgeUse representa a utilizacao orientada da aresta
+' dentro de um EdgeLoop especifico. A Edge, isoladamente,
+' nao determina o sentido de percurso deste contorno.
+Dim listaUsos As New List(Of EdgeUse)
+
+Dim listaCamadas As New List(Of String)
+
+Dim listaLoops As New List(Of Integer)
+
+Dim listaPosicoes As New List(Of Integer)
+
+' ==========================================================
+' CONTADORES
+' ==========================================================
+
+totalLoops = 0
+totalArestas = 0
+
+totalExternas = 0
+totalInternas = 0
+
+' ==========================================================
+' PERCORRER EDGELOOPS DA FACE
+' ==========================================================
+
+For i As Integer = 1 To face.EdgeLoops.Count
+
+    Dim lp As EdgeLoop =
+        face.EdgeLoops.Item(i)
+
+    totalLoops += 1
+
+    ' ======================================================
+    ' IDENTIFICAR CAMADA
+    ' ======================================================
+
+    Dim camada As String = ""
+
+    If lp.IsOuterEdgeLoop Then
+
+        camada = "CONTORNO_EXTERNO"
+
+        totalExternas += 1
+
+    Else
+
+        camada = "CONTORNOS_INTERNOS"
+
+        totalInternas += 1
+
+    End If
+
+    ' ======================================================
+    ' PERCORRER EDGEUSES DO LOOP
+    '
+    ' EdgeUses preserva a ordem conectada do contorno e
+    ' informa se cada utilizacao esta oposta a orientacao
+    ' intrinseca da Edge (IsOpposedToEdge).
+    ' ======================================================
+
+    For j As Integer = 1 To lp.EdgeUses.Count
+
+        Dim uso As EdgeUse =
+            lp.EdgeUses.Item(j)
+
+        Dim aresta As Edge = uso.Edge
+
+        totalArestas += 1
+
+        ' ==================================================
+        ' ARMAZENAR ARESTA E SUA UTILIZACAO ORIENTADA
+        ' ==================================================
+
+        listaArestas.Add(aresta)
+
+        listaUsos.Add(uso)
+
+        listaCamadas.Add(camada)
+
+        listaLoops.Add(i)
+
+        listaPosicoes.Add(j)
+
+    Next
+
+Next
+
+' ==========================================================
+' RELATORIO DE CLASSIFICACAO
+' ==========================================================
+
+Dim relatorio As New System.Text.StringBuilder
+
+relatorio.AppendLine(
+    "CLASSIFICACAO TOPOLOGICA DOS CONTORNOS")
+
+relatorio.AppendLine(
+    "======================================")
+
+relatorio.AppendLine(
+    "Loops encontrados: " & totalLoops)
+
+relatorio.AppendLine(
+    "Arestas encontradas: " & totalArestas)
+
+relatorio.AppendLine(
+    "Contornos externos: " & totalExternas)
+
+relatorio.AppendLine(
+    "Contornos internos: " & totalInternas)
+
+relatorio.AppendLine(
+    "======================================")
+
+For i As Integer = 1 To totalLoops
+
+    relatorio.AppendLine(
+        "LOOP " & i)
+
+    Dim primeiraPosicao As Integer = -1
+
+    For j As Integer = 0 To listaLoops.Count - 1
+
+        If listaLoops(j) = i Then
+
+            primeiraPosicao = j
+            Exit For
+
+        End If
+
+    Next
+
+    If primeiraPosicao >= 0 Then
+
+        relatorio.AppendLine(
+            "Tipo: " & listaCamadas(primeiraPosicao))
+
+    End If
+
+    Dim quantidade As Integer = 0
+
+    For j As Integer = 0 To listaLoops.Count - 1
+
+        If listaLoops(j) = i Then
+            quantidade += 1
+        End If
+
+    Next
+
+    relatorio.AppendLine(
+        "Arestas: " & quantidade)
+
+    relatorio.AppendLine(
+        "--------------------------------------")
+
+Next
+
+' ==========================================================
+' VALIDACAO
+' ==========================================================
+
+If listaArestas.Count <> totalArestas OrElse
+   listaUsos.Count <> totalArestas Then
+
+    Throw New Exception(
+        "Erro na contagem das arestas/EdgeUses.")
+
+End If
+
+If totalExternas = 0 Then
+
+    Throw New Exception(
+        "Nenhum contorno externo foi identificado.")
+
+End If
+
+MessageBox.Show(
+    relatorio.ToString(),
+    "DIAGNOSTICO DOS EDGELOOPS")
+
+' ==========================================================
+' FIM DA ETAPA 3/7
+' ==========================================================
+
+' ==========================================================
+' ETAPA 4/7
+' EXPORTACAO DE LINE, ARC E CIRCLE
+' ORIENTACAO GEOMETRICA X ORIENTACAO TOPOLOGICA
+'
+' REQUER ETAPAS 1, 2 E 3
+'
+' SEM POLIGONIZACAO
+' SEM GETSTROKES
+' ==========================================================
+
+' ==========================================================
+' FUNCOES AUXILIARES
+' ==========================================================
+
+Dim Formatar As Func(Of Double, String) =
+    Function(valor As Double) As String
+
+        Return valor.ToString(
+            "0.########",
+            cultura)
+
+    End Function
+
+' ----------------------------------------------------------
+' TRANSFORMAR PONTO 3D EM XY LOCAL
+' ----------------------------------------------------------
+
+
+Dim PontoLocal As Func(Of Point, Double()) =
+    Function(p As Point) As Double()
+
+        Dim rx As Double = p.X - origem.X
+        Dim ry As Double = p.Y - origem.Y
+        Dim rz As Double = p.Z - origem.Z
+
+        Dim coordenadasXY(2) As Double
+
+        coordenadasXY(0) =
+            (rx * eixoX(0) +
+             ry * eixoX(1) +
+             rz * eixoX(2)) * 10.0
+
+        coordenadasXY(1) =
+            (rx * eixoY(0) +
+             ry * eixoY(1) +
+             rz * eixoY(2)) * 10.0
+
+        coordenadasXY(2) = 0
+
+        Return coordenadasXY
+
+    End Function
+
+
+' ----------------------------------------------------------
+' TRANSFORMAR VETOR 3D EM XY LOCAL
+' ----------------------------------------------------------
+
+
+Dim VetorLocal As Func(Of UnitVector, Double()) =
+    Function(v As UnitVector) As Double()
+
+        Dim vetorConvertido(2) As Double
+
+        vetorConvertido(0) =
+            v.X * eixoX(0) +
+            v.Y * eixoX(1) +
+            v.Z * eixoX(2)
+
+        vetorConvertido(1) =
+            v.X * eixoY(0) +
+            v.Y * eixoY(1) +
+            v.Z * eixoY(2)
+
+        vetorConvertido(2) =
+            v.X * eixoZ(0) +
+            v.Y * eixoZ(1) +
+            v.Z * eixoZ(2)
+
+        Return vetorConvertido
+
+    End Function
+
+' ==========================================================
+' EXPORTAR ENTIDADES
+' ==========================================================
+
+totalSegmentos = 0
+
+For n As Integer = 0 To listaArestas.Count - 1
+
+    Dim aresta As Edge = listaArestas(n)
+
+    Dim uso As EdgeUse = listaUsos(n)
+
+    Dim camada As String = listaCamadas(n)
+
+    Try
+
+        ' A orientacao topologica do EdgeUse em relacao a Edge
+        ' e dada por IsOpposedToEdge.
+        Dim sentidoInvertido As Boolean = uso.IsOpposedToEdge
+
+        ' A parametrizacao da geometria da Edge pode, por sua vez,
+        ' estar invertida em relacao ao sentido topologico da Edge.
+        ' IsParamReversed informa essa relacao no objeto Edge.
+        ' O XOR combina as duas relacoes e determina se o sentido
+        ' parametrico da curva acompanha o percurso deste EdgeUse.
+        Dim parametrizacaoInvertida As Boolean = aresta.IsParamReversed
+        Dim curvaInvertidaNoLoop As Boolean = _
+            parametrizacaoInvertida Xor sentidoInvertido
+
+        System.Diagnostics.Debug.WriteLine(
+            "Loop " & listaLoops(n) &
+            " | Aresta " & listaPosicoes(n) &
+            " | Edge.IsParamReversed=" & parametrizacaoInvertida.ToString() &
+            " | EdgeUse.IsOpposedToEdge=" & sentidoInvertido.ToString() &
+            " | Parametrizacao no sentido oposto ao loop=" & _
+            curvaInvertidaNoLoop.ToString())
+
+        Dim curva As Object = aresta.Geometry
+
+        ' ==================================================
+        ' CASO 1 - LINHA
+        ' ==================================================
+
+        If TypeOf curva Is LineSegment Then
+
+            ' Usar os vertices da Edge e aplicar o sentido do
+            ' EdgeUse. Assim o inicio/fim exportado acompanha
+            ' a direcao real de percurso dentro do EdgeLoop.
+            Dim pontoInicialAresta As Point
+            Dim pontoFinalAresta As Point
+
+            If sentidoInvertido Then
+
+                pontoInicialAresta = aresta.StopVertex.Point
+                pontoFinalAresta = aresta.StartVertex.Point
+
+            Else
+
+                pontoInicialAresta = aresta.StartVertex.Point
+                pontoFinalAresta = aresta.StopVertex.Point
+
+            End If
+
+            Dim p1 As Double() =
+                PontoLocal(pontoInicialAresta)
+
+            Dim p2 As Double() =
+                PontoLocal(pontoFinalAresta)
+
+            sw.WriteLine("0")
+            sw.WriteLine("LINE")
+
+            sw.WriteLine("8")
+            sw.WriteLine(camada)
+
+            sw.WriteLine("100")
+            sw.WriteLine("AcDbEntity")
+
+            sw.WriteLine("100")
+            sw.WriteLine("AcDbLine")
+
+            sw.WriteLine("10")
+            sw.WriteLine(Formatar(p1(0)))
+
+            sw.WriteLine("20")
+            sw.WriteLine(Formatar(p1(1)))
+
+            sw.WriteLine("30")
+            sw.WriteLine("0")
+
+            sw.WriteLine("11")
+            sw.WriteLine(Formatar(p2(0)))
+
+            sw.WriteLine("21")
+            sw.WriteLine(Formatar(p2(1)))
+
+            sw.WriteLine("31")
+            sw.WriteLine("0")
+
+        ' ==================================================
+        ' CASO 2 - CIRCULO OU ARCO
+        ' ==================================================
+
+        ElseIf TypeOf curva Is Circle OrElse
+               TypeOf curva Is Arc3d Then
+
+            Dim circulo As Circle = Nothing
+
+            Dim arco As Arc3d = Nothing
+
+            If TypeOf curva Is Circle Then
+
+                circulo =
+                    DirectCast(curva, Circle)
+
+            Else
+
+                arco =
+                    DirectCast(curva, Arc3d)
+
+            End If
+
+            Dim centro As Point
+            Dim raio As Double
+            Dim normalCurva As UnitVector
+
+            If circulo IsNot Nothing Then
+
+    centro = circulo.Center
+    raio = circulo.Radius
+
+    ' O circulo pertence ao plano da face selecionada.
+    ' Utilizar a normal do plano da face.
+    normalCurva = normal
+
+Else
+
+    centro = arco.Center
+    raio = arco.Radius
+    normalCurva = arco.Normal
+
+End If
+
+            Dim centroXY As Double() =
+                PontoLocal(centro)
+
+            Dim normalXY As Double() =
+                VetorLocal(normalCurva)
+
+            Dim raioMM As Double = raio * 10.0
+
+            ' ==============================================
+            ' CIRCULO COMPLETO
+            ' ==============================================
+
+            If circulo IsNot Nothing Then
+
+                sw.WriteLine("0")
+                sw.WriteLine("CIRCLE")
+
+                sw.WriteLine("8")
+                sw.WriteLine(camada)
+
+                sw.WriteLine("100")
+                sw.WriteLine("AcDbEntity")
+
+                sw.WriteLine("100")
+                sw.WriteLine("AcDbCircle")
+
+                sw.WriteLine("10")
+                sw.WriteLine(Formatar(centroXY(0)))
+
+                sw.WriteLine("20")
+                sw.WriteLine(Formatar(centroXY(1)))
+
+                sw.WriteLine("30")
+                sw.WriteLine("0")
+
+                sw.WriteLine("40")
+                sw.WriteLine(Formatar(raioMM))
+
+            ' ==============================================
+            ' ARCO CIRCULAR
+            ' ==============================================
+
+            Else
+
+                ' A orientacao topologica e a parametrizacao geometrica
+                ' foram calculadas acima (curvaInvertidaNoLoop).
+                ' Entretanto, uma entidade ARC do DXF descreve sempre
+                ' o arco no sentido angular CCW do seu OCS. Inverter
+                ' somente os grupos 50/51 pode selecionar o arco
+                ' complementar. Portanto, os extremos geometricos
+                ' originais sao mantidos aqui; a normal local determina
+                ' a ordem angular necessaria para preservar o mesmo
+                ' trecho de arco no plano XY.
+                '
+                ' curvaInvertidaNoLoop e mantida para diagnostico e
+                ' para a validacao topologica, nao para trocar o trecho
+                ' geometrico representado pela entidade ARC.
+
+                Dim inicio As Double() =
+                    PontoLocal(arco.StartPoint)
+
+                Dim fim As Double() =
+                    PontoLocal(arco.EndPoint)
+
+                Dim anguloInicio As Double =
+                    Math.Atan2(
+                        inicio(1) - centroXY(1),
+                        inicio(0) - centroXY(0))
+
+                Dim anguloFim As Double =
+                    Math.Atan2(
+                        fim(1) - centroXY(1),
+                        fim(0) - centroXY(0))
+
+                Dim grausInicio As Double =
+                    anguloInicio * 180.0 / Math.PI
+
+                Dim grausFim As Double =
+                    anguloFim * 180.0 / Math.PI
+
+                If normalXY(2) < 0 Then
+
+                    Dim temporario As Double =
+                        grausInicio
+
+                    grausInicio = grausFim
+                    grausFim = temporario
+
+                End If
+
+                If grausInicio < 0 Then
+                    grausInicio += 360.0
+                End If
+
+                If grausFim < 0 Then
+                    grausFim += 360.0
+                End If
+
+                sw.WriteLine("0")
+                sw.WriteLine("ARC")
+
+                sw.WriteLine("8")
+                sw.WriteLine(camada)
+
+                sw.WriteLine("100")
+                sw.WriteLine("AcDbEntity")
+
+                sw.WriteLine("100")
+                sw.WriteLine("AcDbCircle")
+
+                sw.WriteLine("10")
+                sw.WriteLine(Formatar(centroXY(0)))
+
+                sw.WriteLine("20")
+                sw.WriteLine(Formatar(centroXY(1)))
+
+                sw.WriteLine("30")
+                sw.WriteLine("0")
+
+                sw.WriteLine("40")
+                sw.WriteLine(Formatar(raioMM))
+
+                sw.WriteLine("100")
+                sw.WriteLine("AcDbArc")
+
+                sw.WriteLine("50")
+                sw.WriteLine(Formatar(grausInicio))
+
+                sw.WriteLine("51")
+                sw.WriteLine(Formatar(grausFim))
+
+            End If
+
+        Else
+
+            ' As demais curvas serão tratadas na Etapa 5.
+
+            Continue For
+
+        End If
+
+        totalSegmentos += 1
+
+    Catch exEntidade As Exception
+
+        totalFalhas += 1
+
+        Dim detalheFalha As String =
+            "ETAPA 4 | Loop " & listaLoops(n) &
+            " | Aresta " & listaPosicoes(n) &
+            " | Tipo geometrico: "
+
+        Try
+            detalheFalha &= aresta.GeometryType.ToString()
+        Catch
+            detalheFalha &= "indisponivel"
+        End Try
+
+        detalheFalha &= " | Erro: " & exEntidade.ToString()
+        diagnosticosFalhas.Add(detalheFalha)
+
+        System.Diagnostics.Debug.WriteLine(detalheFalha)
+
+    End Try
+
+Next
+
+' ==========================================================
+' FIM DA ETAPA 4/7
+' ==========================================================
+
+' ==========================================================
+' ETAPA 5/7
+' IDENTIFICACAO DAS CURVAS RESTANTES
+'
+' REQUER ETAPAS 1, 2, 3 E 4
+'
+' SEM POLIGONIZACAO
+' SEM GETSTROKES
+' ==========================================================
+
+Dim curvasNaoSuportadas As Integer = 0
+Dim totalSplines As Integer = 0
+Dim totalElipses As Integer = 0
+Dim totalOutrasCurvas As Integer = 0
+
+Dim diagnosticoCurvas As New _
+    System.Collections.Generic.List(Of String)
+
+For n As Integer = 0 To listaArestas.Count - 1
+
+    Dim aresta As Edge = listaArestas(n)
+
+    Try
+
+        Dim curva As Object = aresta.Geometry
+
+        If TypeOf curva Is LineSegment Then
+            Continue For
+        End If
+
+        If TypeOf curva Is Circle Then
+            Continue For
+        End If
+
+        If TypeOf curva Is Arc3d Then
+            Continue For
+        End If
+
+        Dim nomeTipo As String = aresta.GeometryType.ToString()
+
+        If nomeTipo.IndexOf(
+            "Spline",
+            StringComparison.OrdinalIgnoreCase) >= 0 Then
+
+            totalSplines += 1
+
+        ElseIf nomeTipo.IndexOf(
+            "Ellipse",
+            StringComparison.OrdinalIgnoreCase) >= 0 Then
+
+            totalElipses += 1
+
+        Else
+
+            totalOutrasCurvas += 1
+
+        End If
+
+        curvasNaoSuportadas += 1
+
+        diagnosticoCurvas.Add(
+            "Loop " & listaLoops(n) &
+            " | Aresta " & listaPosicoes(n) &
+            " | Tipo: " & nomeTipo)
+
+    Catch ex As Exception
+
+        totalFalhas += 1
+
+        Dim detalheFalha As String =
+            "ETAPA 5 | Loop " & listaLoops(n) &
+            " | Aresta " & listaPosicoes(n) &
+            " | Erro: " & ex.ToString()
+
+        diagnosticosFalhas.Add(detalheFalha)
+        diagnosticoCurvas.Add(detalheFalha)
+        System.Diagnostics.Debug.WriteLine(detalheFalha)
+
+    End Try
+
+Next
+
+' ==========================================================
+' RESUMO DAS CURVAS
+' ==========================================================
+
+System.Diagnostics.Debug.WriteLine(
+    "================================")
+
+System.Diagnostics.Debug.WriteLine(
+    "DIAGNOSTICO DE CURVAS - ETAPA 5")
+
+System.Diagnostics.Debug.WriteLine(
+    "================================")
+
+System.Diagnostics.Debug.WriteLine(
+    "Splines: " & totalSplines)
+
+System.Diagnostics.Debug.WriteLine(
+    "Elipses: " & totalElipses)
+
+System.Diagnostics.Debug.WriteLine(
+    "Outras curvas: " & totalOutrasCurvas)
+
+System.Diagnostics.Debug.WriteLine(
+    "Total nao exportado: " &
+    curvasNaoSuportadas)
+
+System.Diagnostics.Debug.WriteLine( _
+    "Orientacao das curvas: Edge.IsParamReversed XOR " & _
+    "EdgeUse.IsOpposedToEdge")
+
+For Each item As String In diagnosticoCurvas
+
+    System.Diagnostics.Debug.WriteLine(item)
+
+Next
+
+' ==========================================================
+' FIM DA ETAPA 5/7
+' ==========================================================
+
+' ==========================================================
+' ETAPA 6/7
+' VALIDACAO DA CONTINUIDADE TOPOLOGICA DOS EDGEUSES
+'
+' REQUER ETAPAS 1 A 5
+'
+' A VALIDACAO USA O SENTIDO DE CADA EdgeUse E O PROXIMO
+' EdgeUse DA CADEIA TOPOLOGICA. NAO PRESUME QUE StopVertex
+' DA Edge ATUAL SEJA SEMPRE O PONTO FINAL DO PERCURSO.
+' ==========================================================
+
+Dim toleranciaValidacao As Double = 0.001
+
+Dim conexoesOK As Integer = 0
+Dim conexoesFalha As Integer = 0
+
+Dim maiorDistancia As Double = 0
+
+Dim relatorioValidacao As New _
+    System.Collections.Generic.List(Of String)
+
+' ==========================================================
+' VALIDAR CADA EdgeUse CONTRA SEU EdgeUse.Next
+' ==========================================================
+
+For n As Integer = 0 To listaUsos.Count - 1
+
+    Try
+
+        Dim usoAtual As EdgeUse = listaUsos(n)
+        Dim arestaAtual As Edge = usoAtual.Edge
+
+        Dim usoProximo As EdgeUse = usoAtual.Next
+
+        If usoProximo Is Nothing Then
+
+            Throw New Exception(
+                "EdgeUse.Next retornou Nothing.")
+
+        End If
+
+        Dim arestaProxima As Edge = usoProximo.Edge
+
+        ' StartVertex/StopVertex ja representam os extremos topologicos
+        ' da Edge. Por isso, aqui basta aplicar IsOpposedToEdge;
+        ' IsParamReversed so seria aplicado se os extremos fossem
+        ' obtidos diretamente da parametrizacao da curva geometrica.
+        ' Ponto final do EdgeUse atual, respeitando IsOpposedToEdge.
+        Dim pontoFinal As Point
+
+        If usoAtual.IsOpposedToEdge Then
+            pontoFinal = arestaAtual.StartVertex.Point
+        Else
+            pontoFinal = arestaAtual.StopVertex.Point
+        End If
+
+        ' Ponto inicial do proximo EdgeUse, respeitando seu sentido.
+        Dim pontoInicial As Point
+
+        If usoProximo.IsOpposedToEdge Then
+            pontoInicial = arestaProxima.StopVertex.Point
+        Else
+            pontoInicial = arestaProxima.StartVertex.Point
+        End If
+
+        Dim distancia As Double =
+            pontoFinal.DistanceTo(pontoInicial) * 10.0
+
+        If distancia > maiorDistancia Then
+            maiorDistancia = distancia
+        End If
+
+        If distancia <= toleranciaValidacao Then
+
+            conexoesOK += 1
+
+        Else
+
+            conexoesFalha += 1
+
+            relatorioValidacao.Add(
+                "Loop " & listaLoops(n) &
+                " | EdgeUse/Aresta " & listaPosicoes(n) &
+                " | Proxima EdgeUse conectada" &
+                " | Distancia: " &
+                distancia.ToString("0.000000"))
+
+        End If
+
+    Catch ex As Exception
+
+        conexoesFalha += 1
+
+        relatorioValidacao.Add(
+            "Loop " & listaLoops(n) &
+            " | EdgeUse/Aresta " & listaPosicoes(n) &
+            " | Erro na verificacao: " & ex.Message)
+
+    End Try
+
+Next
+
+' ==========================================================
+' RELATORIO FINAL
+' ==========================================================
+
+System.Diagnostics.Debug.WriteLine(
+    "================================")
+
+System.Diagnostics.Debug.WriteLine(
+    "VALIDACAO DXF - ETAPA 6")
+
+System.Diagnostics.Debug.WriteLine(
+    "================================")
+
+System.Diagnostics.Debug.WriteLine(
+    "Conexoes OK: " & conexoesOK)
+
+System.Diagnostics.Debug.WriteLine(
+    "Conexoes com falha: " & conexoesFalha)
+
+System.Diagnostics.Debug.WriteLine(
+    "Maior distancia: " &
+    maiorDistancia.ToString("0.000000") & " mm")
+
+System.Diagnostics.Debug.WriteLine(
+    "Tolerancia: " &
+    toleranciaValidacao.ToString("0.000") & " mm")
+
+For Each item As String In relatorioValidacao
+
+    System.Diagnostics.Debug.WriteLine(item)
+
+Next
+
+' ==========================================================
+' FIM DA ETAPA 6/7
+' ==========================================================
+
+' ==========================================================
+' ETAPA 7/7
+' FINALIZACAO E VALIDACAO DO DXF
+'
+' REQUER ETAPAS 1 A 6
+' ==========================================================
+
+' ==========================================================
+' 1. FINALIZAR SECAO ENTITIES
+' ==========================================================
+
+sw.WriteLine("0")
+sw.WriteLine("ENDSEC")
+
+' ==========================================================
+' 2. FINALIZAR ARQUIVO DXF
+' ==========================================================
+
+sw.WriteLine("0")
+sw.WriteLine("EOF")
+
+sw.Flush()
+
+' ==========================================================
+' 3. FECHAR STREAM
+' ==========================================================
+
+sw.Close()
+
+' ==========================================================
+' 4. VALIDAR ARQUIVO
+' ==========================================================
+
+If Not System.IO.File.Exists(caminho) Then
+
+    Throw New Exception(
+        "Arquivo DXF nao foi criado.")
+
+End If
+
+Dim arquivoInfo As New System.IO.FileInfo(caminho)
+
+If arquivoInfo.Length = 0 Then
+
+    Throw New Exception(
+        "Arquivo DXF vazio.")
+
+End If
+
+' ==========================================================
+' GERAR ARQUIVO DE DIAGNOSTICO DAS EXCECOES
+' ==========================================================
+
+Dim caminhoDiagnostico As String =
+    System.IO.Path.Combine(
+        System.IO.Path.GetDirectoryName(caminho),
+        System.IO.Path.GetFileNameWithoutExtension(caminho) &
+        "_DIAGNOSTICO.txt")
+
+Using Log As New System.IO.StreamWriter(
+    caminhoDiagnostico,
+    False,
+    System.Text.Encoding.UTF8)
+
+    Log.WriteLine("DIAGNOSTICO DO EXPORTADOR DXF")
+    Log.WriteLine("Documento: " & doc.DisplayName)
+    Log.WriteLine("Total de falhas capturadas: " & totalFalhas)
+    Log.WriteLine("============================================")
+
+    If diagnosticosFalhas.Count = 0 Then
+        Log.WriteLine("Nenhuma excecao foi capturada nas Etapas 4 e 5.")
+    Else
+        For Each detalhe As String In diagnosticosFalhas
+            Log.WriteLine(detalhe)
+            Log.WriteLine("--------------------------------------------")
+        Next
+    End If
+End Using
+
+' ==========================================================
+' 5. VALIDAR RESULTADO
+' ==========================================================
+
+If totalFalhas > 0 Then
+
+    Throw New Exception(
+        "Exportacao com falhas." & vbCrLf &
+        "Falhas: " & totalFalhas & vbCrLf & vbCrLf &
+        "O arquivo de diagnostico foi salvo em:" & vbCrLf &
+        caminhoDiagnostico)
+
+End If
+
+If conexoesFalha > 0 Then
+
+    Throw New Exception(
+        "Existem descontinuidades nos contornos." &
+        vbCrLf &
+        "Conexoes com falha: " & conexoesFalha)
+
+End If
+
+' ==========================================================
+' 6. RELATORIO FINAL
+' ==========================================================
+
+Dim resultado As String = ""
+
+resultado &= "EXPORTACAO DXF FINALIZADA"
+resultado &= vbCrLf & vbCrLf
+
+resultado &= "Arquivo: " &
+    System.IO.Path.GetFileName(caminho)
+
+resultado &= vbCrLf
+
+resultado &= "Tamanho: " &
+    arquivoInfo.Length & " bytes"
+
+resultado &= vbCrLf & vbCrLf
+
+resultado &= "LOOPS: " & totalLoops
+resultado &= vbCrLf
+
+resultado &= "ARESTAS: " & totalArestas
+resultado &= vbCrLf
+
+resultado &= "ENTIDADES EXPORTADAS: " &
+    totalSegmentos
+
+resultado &= vbCrLf
+
+resultado &= "CURVAS NAO SUPORTADAS: " & _
+    curvasNaoSuportadas
+resultado &= vbCrLf
+resultado &= "(Splines/elipses/outras curvas nao sao exportadas nesta versao)"
+
+resultado &= vbCrLf
+
+resultado &= "FALHAS: " & totalFalhas
+resultado &= vbCrLf & vbCrLf
+
+resultado &= "CONTINUIDADE TOPOLOGICA (EDGEUSE)"
+resultado &= vbCrLf
+
+resultado &= "Conexoes OK: " & conexoesOK
+resultado &= vbCrLf
+
+resultado &= "Conexoes com falha: " &
+    conexoesFalha
+
+resultado &= vbCrLf
+
+resultado &= "Maior distancia: " &
+    maiorDistancia.ToString("0.000000") &
+    " mm"
+
+resultado &= vbCrLf & vbCrLf
+
+resultado &= "FORMATO: DXF"
+resultado &= vbCrLf
+
+resultado &= "ESCALA: 1:1"
+resultado &= vbCrLf
+
+resultado &= "UNIDADE: MM"
+resultado &= vbCrLf
+
+resultado &= "SEM GETSTROKES"
+resultado &= vbCrLf
+
+resultado &= "SEM POLIGONIZACAO"
+
+MessageBox.Show(
+    resultado,
+    "Exportacao DXF")
+
+' ==========================================================
+' 7. ABRIR PASTA DE DESTINO
+' ==========================================================
+
+System.Diagnostics.Process.Start(
+    "explorer.exe",
+    System.IO.Path.GetDirectoryName(caminho))
+
+' ==========================================================
+' FIM DA ETAPA 7/7
+' ==========================================================
 
