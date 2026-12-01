@@ -1,0 +1,545 @@
+
+' ==========================================================
+' EXPORTACAO FACE PLANA PARA DXF R12
+' AUTODESK INVENTOR 2020
+'
+' CONTORNO EXTERNO + FUROS + RECORTES INTERNOS
+' B-SPLINE CONVERTIDA EM SEGMENTOS LINE
+'
+' DXF R12 - AC1009
+' UNIDADE DAS COORDENADAS: MM
+' ESCALA: 1:1
+' TOLERANCIA: 0.1 MM
+' ==========================================================
+
+Dim doc As PartDocument =
+    TryCast(ThisApplication.ActiveDocument, PartDocument)
+
+If doc Is Nothing Then
+    MessageBox.Show("Abra uma peca IPT.", "DXF")
+    Return
+End If
+
+If String.IsNullOrEmpty(doc.FullFileName) Then
+    MessageBox.Show("Salve a peca antes de exportar.", "DXF")
+    Return
+End If
+
+Dim caminho As String = ""
+Dim arquivoCriado As Boolean = False
+
+Dim totalLoops As Integer = 0
+Dim totalArestas As Integer = 0
+Dim totalSegmentos As Integer = 0
+Dim totalPontos As Integer = 0
+
+Dim externas As Integer = 0
+Dim internas As Integer = 0
+Dim falhas As Integer = 0
+
+Dim erroDetalhe As String = ""
+
+' 0.01 cm = 0.1 mm
+Dim tolerancia As Double = 0.01
+
+Dim cultura As System.Globalization.CultureInfo =
+    System.Globalization.CultureInfo.InvariantCulture
+
+Try
+
+    ' ======================================================
+    ' 1. SELECIONAR FACE
+    ' ======================================================
+
+    Dim face As Face = TryCast(
+        ThisApplication.CommandManager.Pick(
+        SelectionFilterEnum.kPartFacePlanarFilter,
+        "Selecione a face plana para exportar"), Face)
+
+    If face Is Nothing Then Return
+
+    ' ======================================================
+    ' 2. ESCOLHER PASTA
+    ' ======================================================
+
+    Dim dialogo As New System.Windows.Forms.FolderBrowserDialog
+
+    dialogo.Description =
+        "Escolha a pasta de destino do arquivo DXF"
+
+    dialogo.ShowNewFolderButton = True
+
+    dialogo.SelectedPath =
+        System.IO.Path.GetDirectoryName(doc.FullFileName)
+
+    If dialogo.ShowDialog() <>
+        System.Windows.Forms.DialogResult.OK Then
+        Return
+    End If
+
+    Dim pasta As String = dialogo.SelectedPath
+
+    Dim nome As String =
+        System.IO.Path.GetFileNameWithoutExtension(
+        doc.FullFileName) & "_FACE.dxf"
+
+    caminho = System.IO.Path.Combine(pasta, nome)
+
+    ' ======================================================
+    ' 3. PLANO DA FACE
+    ' ======================================================
+
+    Dim plano As Plane =
+        TryCast(face.Geometry, Plane)
+
+    If plano Is Nothing Then
+        Throw New Exception("A face nao e plana.")
+    End If
+
+    Dim normal As UnitVector = plano.Normal
+
+    ' ======================================================
+    ' 4. SISTEMA DE COORDENADAS LOCAL XY
+    ' ======================================================
+
+    Dim xx As Double
+    Dim xy As Double
+    Dim xz As Double
+
+    If Math.Abs(normal.X) < 0.9 Then
+
+        xx = 0
+        xy = -normal.Z
+        xz = normal.Y
+
+    Else
+
+        xx = normal.Z
+        xy = 0
+        xz = -normal.X
+
+    End If
+
+    Dim modulo As Double =
+        Math.Sqrt(xx * xx + xy * xy + xz * xz)
+
+    xx /= modulo
+    xy /= modulo
+    xz /= modulo
+
+    Dim yx As Double =
+        normal.Y * xz - normal.Z * xy
+
+    Dim yy As Double =
+        normal.Z * xx - normal.X * xz
+
+    Dim yz As Double =
+        normal.X * xy - normal.Y * xx
+
+    Dim origem As Point = plano.RootPoint
+
+    ' ======================================================
+    ' 5. CRIAR DXF R12
+    ' ======================================================
+
+    Using sw As New System.IO.StreamWriter(
+        caminho, False, System.Text.Encoding.ASCII)
+
+        ' --------------------------------------------------
+        ' HEADER
+        ' --------------------------------------------------
+
+        sw.WriteLine("0")
+        sw.WriteLine("SECTION")
+        sw.WriteLine("2")
+        sw.WriteLine("HEADER")
+
+        sw.WriteLine("9")
+        sw.WriteLine("$ACADVER")
+        sw.WriteLine("1")
+        sw.WriteLine("AC1009")
+
+        sw.WriteLine("0")
+        sw.WriteLine("ENDSEC")
+
+        ' --------------------------------------------------
+        ' TABELAS
+        ' --------------------------------------------------
+
+        sw.WriteLine("0")
+        sw.WriteLine("SECTION")
+        sw.WriteLine("2")
+        sw.WriteLine("TABLES")
+
+        ' TABELA DE TIPOS DE LINHA
+
+        sw.WriteLine("0")
+        sw.WriteLine("TABLE")
+        sw.WriteLine("2")
+        sw.WriteLine("LTYPE")
+        sw.WriteLine("70")
+        sw.WriteLine("1")
+
+        sw.WriteLine("0")
+        sw.WriteLine("LTYPE")
+        sw.WriteLine("2")
+        sw.WriteLine("CONTINUOUS")
+        sw.WriteLine("70")
+        sw.WriteLine("0")
+        sw.WriteLine("3")
+        sw.WriteLine("Solid line")
+        sw.WriteLine("72")
+        sw.WriteLine("65")
+        sw.WriteLine("73")
+        sw.WriteLine("0")
+        sw.WriteLine("40")
+        sw.WriteLine("0")
+
+        sw.WriteLine("0")
+        sw.WriteLine("ENDTAB")
+
+        ' TABELA DE CAMADAS
+
+        sw.WriteLine("0")
+        sw.WriteLine("TABLE")
+        sw.WriteLine("2")
+        sw.WriteLine("LAYER")
+        sw.WriteLine("70")
+        sw.WriteLine("3")
+
+        ' CAMADA 0
+
+        sw.WriteLine("0")
+        sw.WriteLine("LAYER")
+        sw.WriteLine("2")
+        sw.WriteLine("0")
+        sw.WriteLine("70")
+        sw.WriteLine("0")
+        sw.WriteLine("62")
+        sw.WriteLine("7")
+        sw.WriteLine("6")
+        sw.WriteLine("CONTINUOUS")
+
+        ' CAMADA EXTERNA
+
+        sw.WriteLine("0")
+        sw.WriteLine("LAYER")
+        sw.WriteLine("2")
+        sw.WriteLine("CONTORNO_EXTERNO")
+        sw.WriteLine("70")
+        sw.WriteLine("0")
+        sw.WriteLine("62")
+        sw.WriteLine("1")
+        sw.WriteLine("6")
+        sw.WriteLine("CONTINUOUS")
+
+        ' CAMADA INTERNA
+
+        sw.WriteLine("0")
+        sw.WriteLine("LAYER")
+        sw.WriteLine("2")
+        sw.WriteLine("CONTORNOS_INTERNOS")
+        sw.WriteLine("70")
+        sw.WriteLine("0")
+        sw.WriteLine("62")
+        sw.WriteLine("3")
+        sw.WriteLine("6")
+        sw.WriteLine("CONTINUOUS")
+
+        sw.WriteLine("0")
+        sw.WriteLine("ENDTAB")
+
+        sw.WriteLine("0")
+        sw.WriteLine("ENDSEC")
+
+        ' ==================================================
+        ' 6. ENTIDADES
+        ' ==================================================
+
+        sw.WriteLine("0")
+        sw.WriteLine("SECTION")
+        sw.WriteLine("2")
+        sw.WriteLine("ENTITIES")
+
+        ' ==================================================
+        ' 7. PERCORRER TODOS OS LOOPS
+        ' ==================================================
+
+        For i As Integer = 1 To face.EdgeLoops.Count
+
+            Dim lp As EdgeLoop =
+                face.EdgeLoops.Item(i)
+
+            totalLoops += 1
+
+            Dim camada As String
+
+            If lp.IsOuterEdgeLoop Then
+
+                camada = "CONTORNO_EXTERNO"
+                externas += 1
+
+            Else
+
+                camada = "CONTORNOS_INTERNOS"
+                internas += 1
+
+            End If
+
+            ' ----------------------------------------------
+            ' PERCORRER ARESTAS
+            ' ----------------------------------------------
+
+            For j As Integer = 1 To lp.Edges.Count
+
+                Dim aresta As Edge =
+                    lp.Edges.Item(j)
+
+                totalArestas += 1
+
+                Try
+
+                    ' --------------------------------------
+                    ' 8. OBTER CURVA
+                    ' --------------------------------------
+
+                    Dim avaliador As CurveEvaluator =
+                        aresta.Evaluator
+
+                    Dim p1 As Double = 0
+                    Dim p2 As Double = 0
+
+                    Call avaliador.GetParamExtents(p1, p2)
+
+                    ' --------------------------------------
+                    ' 9. CONVERTER CURVA EM PONTOS
+                    ' --------------------------------------
+
+                    Dim quantidade As Integer = 0
+
+                    Dim coordenadas() As Double =
+                        New Double() {}
+
+                    Call avaliador.GetStrokes(
+                        p1,
+                        p2,
+                        CDbl(tolerancia),
+                        quantidade,
+                        coordenadas)
+
+                    If coordenadas Is Nothing Then
+                        Throw New Exception(
+                            "Coordenadas nao retornadas.")
+                    End If
+
+                    ' Utilizar o tamanho real do vetor
+
+                    Dim numeroPontos As Integer =
+                        coordenadas.Length \ 3
+
+                    If coordenadas.Length Mod 3 <> 0 Then
+                        Throw New Exception(
+                            "Vetor de coordenadas invalido.")
+                    End If
+
+                    If numeroPontos < 2 Then
+                        Throw New Exception(
+                            "Curva sem pontos suficientes.")
+                    End If
+
+                    ' --------------------------------------
+                    ' 10. TRANSFORMAR COORDENADAS
+                    ' --------------------------------------
+
+                    Dim pontosX As New System.Collections.Generic.List(Of Double)
+                    Dim pontosY As New System.Collections.Generic.List(Of Double)
+
+                    For k As Integer = 0 To numeroPontos - 1
+
+                        Dim pos As Integer = k * 3
+
+                        Dim px As Double = coordenadas(pos)
+                        Dim py As Double = coordenadas(pos + 1)
+                        Dim pz As Double = coordenadas(pos + 2)
+
+                        Dim rx As Double = px - origem.X
+                        Dim ry As Double = py - origem.Y
+                        Dim rz As Double = pz - origem.Z
+
+                        Dim localX As Double =
+                            (rx * xx + ry * xy + rz * xz) * 10.0
+
+                        Dim localY As Double =
+                            (rx * yx + ry * yy + rz * yz) * 10.0
+
+                        pontosX.Add(localX)
+                        pontosY.Add(localY)
+
+                    Next
+
+                    ' --------------------------------------
+                    ' 11. GERAR ENTIDADES LINE
+                    ' --------------------------------------
+
+                    For k As Integer = 0 To numeroPontos - 2
+
+                        Dim x1 As Double = pontosX(k)
+                        Dim y1 As Double = pontosY(k)
+
+                        Dim x2 As Double = pontosX(k + 1)
+                        Dim y2 As Double = pontosY(k + 1)
+
+                        ' Ignorar segmentos de comprimento zero
+
+                        If Math.Abs(x2 - x1) < 0.0000001 AndAlso
+                           Math.Abs(y2 - y1) < 0.0000001 Then
+
+                            Continue For
+
+                        End If
+
+                        sw.WriteLine("0")
+                        sw.WriteLine("LINE")
+
+                        sw.WriteLine("8")
+                        sw.WriteLine(camada)
+
+                        ' Ponto inicial
+
+                        sw.WriteLine("10")
+                        sw.WriteLine(
+                            x1.ToString("0.########", cultura))
+
+                        sw.WriteLine("20")
+                        sw.WriteLine(
+                            y1.ToString("0.########", cultura))
+
+                        sw.WriteLine("30")
+                        sw.WriteLine("0")
+
+                        ' Ponto final
+
+                        sw.WriteLine("11")
+                        sw.WriteLine(
+                            x2.ToString("0.########", cultura))
+
+                        sw.WriteLine("21")
+                        sw.WriteLine(
+                            y2.ToString("0.########", cultura))
+
+                        sw.WriteLine("31")
+                        sw.WriteLine("0")
+
+                        totalSegmentos += 1
+
+                    Next
+
+                    totalPontos += numeroPontos
+
+                Catch exAresta As Exception
+
+                    falhas += 1
+
+                    If erroDetalhe = "" Then
+
+                        erroDetalhe =
+                            "Loop " & i &
+                            " Aresta " & j &
+                            ": " & exAresta.Message
+
+                    End If
+
+                End Try
+
+            Next
+
+        Next
+
+        ' ==================================================
+        ' 12. FINALIZAR DXF
+        ' ==================================================
+
+        sw.WriteLine("0")
+        sw.WriteLine("ENDSEC")
+
+        sw.WriteLine("0")
+        sw.WriteLine("EOF")
+
+    End Using
+
+    ' ======================================================
+    ' 13. VALIDAR ARQUIVO
+    ' ======================================================
+
+    If Not System.IO.File.Exists(caminho) Then
+        Throw New Exception(
+            "Arquivo DXF nao encontrado.")
+    End If
+
+    Dim tamanho As Long =
+        New System.IO.FileInfo(caminho).Length
+
+    If tamanho = 0 Then
+        Throw New Exception("Arquivo DXF vazio.")
+    End If
+
+    If falhas > 0 Or totalSegmentos = 0 Then
+
+        Throw New Exception(
+            "Exportacao incompleta." & vbCrLf &
+            "Falhas: " & falhas & vbCrLf &
+            erroDetalhe)
+
+    End If
+
+    ' ======================================================
+    ' 14. RESULTADO
+    ' ======================================================
+
+    arquivoCriado = True
+
+    ThisApplication.StatusBarText =
+        "DXF exportado: " & nome
+
+    MessageBox.Show(
+        "DXF R12 EXPORTADO!" & vbCrLf & vbCrLf &
+        "Arquivo: " & nome & vbCrLf &
+        "Pasta: " & pasta & vbCrLf &
+        "Tamanho: " & tamanho & " bytes" & vbCrLf & vbCrLf &
+        "Loops: " & totalLoops & vbCrLf &
+        "Externos: " & externas & vbCrLf &
+        "Internos: " & internas & vbCrLf &
+        "Arestas: " & totalArestas & vbCrLf &
+        "Segmentos LINE: " & totalSegmentos & vbCrLf &
+        "Pontos: " & totalPontos & vbCrLf &
+        "Falhas: " & falhas & vbCrLf & vbCrLf &
+        "Formato: DXF R12" & vbCrLf &
+        "Escala: 1:1" & vbCrLf &
+        "Unidade: mm" & vbCrLf &
+        "Tolerancia: 0.1 mm",
+        "Exportacao DXF")
+
+    ' Abrir pasta de destino
+
+    System.Diagnostics.Process.Start(
+        "explorer.exe", pasta)
+
+Catch ex As Exception
+
+    If Not arquivoCriado AndAlso caminho <> "" Then
+
+        Try
+            If System.IO.File.Exists(caminho) Then
+                System.IO.File.Delete(caminho)
+            End If
+        Catch
+        End Try
+
+    End If
+
+    MessageBox.Show(
+        "ERRO NA EXPORTACAO DXF" & vbCrLf & vbCrLf &
+        ex.Message,
+        "Erro DXF")
+
+End Try
