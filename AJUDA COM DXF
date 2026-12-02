@@ -1,0 +1,5 @@
+União topológica: utiliza os vértices e a sequência dos EdgeUses.
+
+União geométrica: compara coordenadas e aplica uma tolerância.
+
+União de entidades: transforma várias linhas em uma única LWPOLYLINE.
