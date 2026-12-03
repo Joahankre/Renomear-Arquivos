@@ -1,0 +1,399 @@
+Imports Inventor
+Imports System
+Imports System.IO
+Imports System.Text
+Imports System.Globalization
+
+
+' ============================================================
+' DIAGNOSTICO DA ESTRUTURA GEOMETRICA PARA EXPORTACAO DXF
+' Autodesk Inventor 2020 - iLogic
+'
+' SOMENTE LEITURA
+' Nao altera a geometria original.
+' Nao une arestas.
+' Nao cria polilinhas.
+' Nao aproxima curvas.
+'
+' Analisa:
+'   Face
+'   EdgeLoops
+'   EdgeUses
+'   EdgeUse.Next
+'   Edge.GeometryType
+'   Edge.StartVertex / StopVertex
+'   Orientacao topologica
+' ============================================================
+
+Sub Main()
+
+    Dim relatorio As New StringBuilder
+
+    Try
+
+        Dim documento As Document = ThisApplication.ActiveDocument
+
+        If documento.DocumentType <> DocumentTypeEnum.kPartDocumentObject Then
+            MessageBox.Show("Abra uma peça IPT antes de executar.", "Diagnostico DXF")
+            Exit Sub
+        End If
+
+        relatorio.AppendLine("============================================================")
+        relatorio.AppendLine(" DIAGNOSTICO DA ESTRUTURA GEOMETRICA")
+        relatorio.AppendLine(" AUTODESK INVENTOR 2020")
+        relatorio.AppendLine("============================================================")
+        relatorio.AppendLine("Arquivo: " & documento.FullFileName)
+        relatorio.AppendLine("Data: " & DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss"))
+        relatorio.AppendLine("")
+
+        ' ----------------------------------------------------
+        ' SELECAO DA FACE
+        ' ----------------------------------------------------
+
+        Dim objeto As Object = Nothing
+
+        Try
+            objeto = ThisApplication.CommandManager.Pick( _
+                SelectionFilterEnum.kPartFacePlanarFilter, _
+                "Selecione a FACE PLANA que deseja diagnosticar.")
+        Catch
+            relatorio.AppendLine("Selecao cancelada ou interrompida.")
+        End Try
+
+        If objeto Is Nothing Then
+            MessageBox.Show("Nenhuma face foi selecionada.", "Diagnostico DXF")
+            Exit Sub
+        End If
+
+        Dim faceSelecionada As Face = TryCast(objeto, Face)
+
+        If faceSelecionada Is Nothing Then
+            MessageBox.Show("O objeto selecionado nao e uma Face.", "Diagnostico DXF")
+            Exit Sub
+        End If
+
+        relatorio.AppendLine("------------------------------------------------------------")
+        relatorio.AppendLine("1 - FACE SELECIONADA")
+        relatorio.AppendLine("------------------------------------------------------------")
+
+        relatorio.AppendLine("Tipo COM: " & TypeName(faceSelecionada))
+        relatorio.AppendLine("Tipo geometrico: " & faceSelecionada.SurfaceType.ToString())
+
+        ' ----------------------------------------------------
+        ' PLANO DA FACE
+        ' ----------------------------------------------------
+
+        Try
+
+            Dim plano As Plane = TryCast(faceSelecionada.Geometry, Plane)
+
+            If plano IsNot Nothing Then
+
+                relatorio.AppendLine("")
+                relatorio.AppendLine("PLANO DA FACE")
+
+                relatorio.AppendLine("Ponto de referencia:")
+                relatorio.AppendLine("  X = " & Numero(plano.RootPoint.X))
+                relatorio.AppendLine("  Y = " & Numero(plano.RootPoint.Y))
+                relatorio.AppendLine("  Z = " & Numero(plano.RootPoint.Z))
+
+                relatorio.AppendLine("Normal:")
+                relatorio.AppendLine("  X = " & Numero(plano.Normal.X))
+                relatorio.AppendLine("  Y = " & Numero(plano.Normal.Y))
+                relatorio.AppendLine("  Z = " & Numero(plano.Normal.Z))
+
+            End If
+
+        Catch ex As Exception
+            relatorio.AppendLine("ERRO AO LER PLANO: " & ex.Message)
+        End Try
+
+        ' ----------------------------------------------------
+        ' EDGELOOPS
+        ' ----------------------------------------------------
+
+        Dim loops As EdgeLoops = faceSelecionada.EdgeLoops
+
+        relatorio.AppendLine("")
+        relatorio.AppendLine("------------------------------------------------------------")
+        relatorio.AppendLine("2 - ESTRUTURA DOS EDGELOOPS")
+        relatorio.AppendLine("------------------------------------------------------------")
+
+        relatorio.AppendLine("Quantidade de EdgeLoops: " & loops.Count)
+        relatorio.AppendLine("")
+
+        Dim totalArestas As Integer = 0
+        Dim totalLinhas As Integer = 0
+        Dim totalArcos As Integer = 0
+        Dim totalCirculos As Integer = 0
+        Dim totalBSplines As Integer = 0
+        Dim totalOutros As Integer = 0
+        Dim totalFalhas As Integer = 0
+
+        ' ----------------------------------------------------
+        ' PERCORRER CADA LOOP
+        ' ----------------------------------------------------
+
+        For i As Integer = 1 To loops.Count
+
+            Dim loopAtual As EdgeLoop = loops.Item(i)
+
+            relatorio.AppendLine("")
+            relatorio.AppendLine("============================================================")
+            relatorio.AppendLine("EDGELOOP " & i)
+            relatorio.AppendLine("============================================================")
+
+            Try
+                relatorio.AppendLine("Loop externo: " & loopAtual.IsOuterEdgeLoop.ToString())
+            Catch ex As Exception
+                relatorio.AppendLine("Nao foi possivel identificar o loop externo: " & ex.Message)
+            End Try
+
+            Dim usos As EdgeUses = loopAtual.EdgeUses
+
+            relatorio.AppendLine("Quantidade de EdgeUses: " & usos.Count)
+            relatorio.AppendLine("")
+
+            If usos.Count = 0 Then
+                relatorio.AppendLine("ATENCAO: EdgeLoop sem EdgeUses.")
+                Continue For
+            End If
+
+            ' ------------------------------------------------
+            ' PERCURSO TOPOLOGICO
+            '
+            ' Inicia no primeiro EdgeUse e segue Next.
+            ' O limite de seguranca e a quantidade de usos.
+            ' ------------------------------------------------
+
+            Dim usoAtual As EdgeUse = usos.Item(1)
+
+            For j As Integer = 1 To usos.Count
+
+                If usoAtual Is Nothing Then
+                    relatorio.AppendLine("ERRO: EdgeUse.Next retornou Nothing.")
+                    totalFalhas += 1
+                    Exit For
+                End If
+
+                relatorio.AppendLine("")
+                relatorio.AppendLine("------------------------------------------------")
+                relatorio.AppendLine("EDGEUSE " & j)
+                relatorio.AppendLine("------------------------------------------------")
+
+                Try
+
+                    Dim aresta As Edge = usoAtual.Edge
+
+                    totalArestas += 1
+
+                    relatorio.AppendLine("Tipo COM: " & TypeName(aresta))
+                    relatorio.AppendLine("GeometryType: " & aresta.GeometryType.ToString())
+
+                    ' ----------------------------------------
+                    ' ORIENTACAO TOPOLOGICA
+                    ' ----------------------------------------
+
+                    Dim oposta As Boolean = usoAtual.IsOpposedToEdge
+
+                    relatorio.AppendLine("IsOpposedToEdge: " & oposta.ToString())
+
+                    ' ----------------------------------------
+                    ' VERTICES GEOMETRICOS DA ARESTA
+                    ' ----------------------------------------
+
+                    relatorio.AppendLine("")
+                    relatorio.AppendLine("Vertices da aresta (orientacao geometrica):")
+
+                    Dim verticeInicial As Vertex = aresta.StartVertex
+                    Dim verticeFinal As Vertex = aresta.StopVertex
+
+                    relatorio.AppendLine("StartVertex: " & PontoVertice(verticeInicial))
+                    relatorio.AppendLine("StopVertex:  " & PontoVertice(verticeFinal))
+
+                    ' ----------------------------------------
+                    ' VERTICES NO SENTIDO TOPOLOGICO
+                    ' ----------------------------------------
+
+                    relatorio.AppendLine("")
+                    relatorio.AppendLine("Vertices no sentido do EdgeLoop:")
+
+                    If oposta Then
+
+                        relatorio.AppendLine("Inicio topologico: " & PontoVertice(verticeFinal))
+                        relatorio.AppendLine("Fim topologico:    " & PontoVertice(verticeInicial))
+
+                    Else
+
+                        relatorio.AppendLine("Inicio topologico: " & PontoVertice(verticeInicial))
+                        relatorio.AppendLine("Fim topologico:    " & PontoVertice(verticeFinal))
+
+                    End If
+
+                    ' ----------------------------------------
+                    ' OBJETO GEOMETRICO DA CURVA
+                    ' ----------------------------------------
+
+                    Try
+
+                        Dim geometria As Object = aresta.Geometry
+
+                        relatorio.AppendLine("")
+                        relatorio.AppendLine("Objeto geometrico:")
+                        relatorio.AppendLine("  Tipo COM: " & TypeName(geometria))
+
+                    Catch ex As Exception
+
+                        relatorio.AppendLine("ERRO AO ACESSAR GEOMETRIA: " & ex.Message)
+                        totalFalhas += 1
+
+                    End Try
+
+                    ' ----------------------------------------
+                    ' CONTAGEM POR TIPO
+                    ' ----------------------------------------
+
+                    Select Case aresta.GeometryType
+
+                        Case CurveTypeEnum.kLineSegmentCurve
+                            totalLinhas += 1
+
+                        Case CurveTypeEnum.kCircularArcCurve
+                            totalArcos += 1
+
+                        Case CurveTypeEnum.kCircleCurve
+                            totalCirculos += 1
+
+                        Case CurveTypeEnum.kBSplineCurve
+                            totalBSplines += 1
+
+                        Case Else
+                            totalOutros += 1
+
+                    End Select
+
+                Catch ex As Exception
+
+                    relatorio.AppendLine("ERRO NA LEITURA DA ARESTA: " & ex.Message)
+                    totalFalhas += 1
+
+                End Try
+
+                ' --------------------------------------------
+                ' PROXIMO EDGEUSE
+                ' --------------------------------------------
+
+                Try
+
+                    usoAtual = usoAtual.Next
+
+                Catch ex As Exception
+
+                    relatorio.AppendLine("ERRO AO ACESSAR EdgeUse.Next: " & ex.Message)
+                    totalFalhas += 1
+                    Exit For
+
+                End Try
+
+            Next
+
+        Next
+
+        ' ----------------------------------------------------
+        ' RESUMO
+        ' ----------------------------------------------------
+
+        relatorio.AppendLine("")
+        relatorio.AppendLine("============================================================")
+        relatorio.AppendLine("3 - RESUMO GERAL")
+        relatorio.AppendLine("============================================================")
+
+        relatorio.AppendLine("Total de EdgeLoops: " & loops.Count)
+        relatorio.AppendLine("Total de arestas percorridas: " & totalArestas)
+        relatorio.AppendLine("")
+        relatorio.AppendLine("LINHAS:       " & totalLinhas)
+        relatorio.AppendLine("ARCOS:        " & totalArcos)
+        relatorio.AppendLine("CIRCULOS:     " & totalCirculos)
+        relatorio.AppendLine("BSPLINES:     " & totalBSplines)
+        relatorio.AppendLine("OUTROS:       " & totalOutros)
+        relatorio.AppendLine("")
+        relatorio.AppendLine("Falhas de leitura: " & totalFalhas)
+
+        relatorio.AppendLine("")
+        relatorio.AppendLine("============================================================")
+        relatorio.AppendLine("FIM DO DIAGNOSTICO")
+        relatorio.AppendLine("============================================================")
+
+        ' ----------------------------------------------------
+        ' GRAVAR RELATORIO
+        ' ----------------------------------------------------
+
+        Dim pasta As String = System.Environment.GetFolderPath( _
+            System.Environment.SpecialFolder.DesktopDirectory)
+
+        Dim nomeArquivo As String = "Diagnostico_DXF_" & _
+            DateTime.Now.ToString("yyyyMMdd_HHmmss") & ".txt"
+
+        Dim caminho As String = System.IO.Path.Combine(pasta, nomeArquivo)
+
+        System.IO.File.WriteAllText(caminho, relatorio.ToString(), Encoding.UTF8)
+
+        MessageBox.Show( _
+            "Diagnostico concluido." & vbCrLf & vbCrLf & _
+            "Loops: " & loops.Count & vbCrLf & _
+            "Arestas: " & totalArestas & vbCrLf & _
+            "Linhas: " & totalLinhas & vbCrLf & _
+            "Arcos: " & totalArcos & vbCrLf & _
+            "Circulos: " & totalCirculos & vbCrLf & _
+            "BSplines: " & totalBSplines & vbCrLf & _
+            "Falhas: " & totalFalhas & vbCrLf & vbCrLf & _
+            "Relatorio salvo em:" & vbCrLf & caminho, _
+            "Diagnostico DXF")
+
+        ThisApplication.StatusBarText = "Diagnostico geometrico concluido."
+
+    Catch ex As Exception
+
+        MessageBox.Show( _
+            "Erro durante o diagnostico:" & vbCrLf & ex.Message, _
+            "Diagnostico DXF")
+
+    End Try
+
+End Sub
+
+' ============================================================
+' CONVERTER COORDENADAS PARA TEXTO
+' ============================================================
+
+Function Numero(valor As Double) As String
+
+    Return valor.ToString("0.0000000000", CultureInfo.InvariantCulture)
+
+End Function
+
+' ============================================================
+' LER VERTICE
+' ============================================================
+
+Function PontoVertice(vertice As Vertex) As String
+
+    If vertice Is Nothing Then
+        Return "Nothing (aresta sem vertice)"
+    End If
+
+    Try
+
+        Dim ponto As Point = vertice.Point
+
+        Return "X=" & Numero(ponto.X) & _
+               " | Y=" & Numero(ponto.Y) & _
+               " | Z=" & Numero(ponto.Z)
+
+    Catch ex As Exception
+
+        Return "ERRO: " & ex.Message
+
+    End Try
+
+End Function
