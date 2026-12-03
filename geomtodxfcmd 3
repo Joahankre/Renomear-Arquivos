@@ -1,0 +1,693 @@
+Imports Inventor
+Imports System
+Imports System.IO
+Imports System.Text
+Imports System.Globalization
+Imports System.Collections.Generic
+
+
+' ================================================================
+' EXPORTADOR DXF NATIVO - INVENTOR 2020
+'
+' EXPORTAÇÃO INDIVIDUAL DAS ARESTAS
+'
+' LINE   -> LINE
+' ARC    -> ARC
+' CIRCLE -> CIRCLE
+' BSPLINE -> SPLINE
+'
+' NÃO UNE SEGMENTOS
+' NÃO CRIA LWPOLYLINE
+' NÃO POLIGONIZA CURVAS
+' NÃO MODIFICA A GEOMETRIA ORIGINAL
+'
+' Unidade DXF: milímetros
+' Formato: DXF R2000 - AC1015
+' ================================================================
+
+Sub Main()
+
+    Dim app As Inventor.Application = ThisApplication
+    Dim doc As PartDocument = TryCast(app.ActiveDocument, PartDocument)
+
+    If doc Is Nothing Then
+        MessageBox.Show("Abra uma peça IPT antes de executar.", "Exportador DXF")
+        Exit Sub
+    End If
+
+    Dim faceSelecionada As Face = Nothing
+
+    Try
+        faceSelecionada = TryCast( _
+            app.CommandManager.Pick( _
+                SelectionFilterEnum.kPartFacePlanarFilter, _
+                "Selecione a face plana para exportar"), Face)
+    Catch
+        faceSelecionada = Nothing
+    End Try
+
+    If faceSelecionada Is Nothing Then
+        MessageBox.Show("Nenhuma face plana foi selecionada.", "Exportador DXF")
+        Exit Sub
+    End If
+
+    Dim pasta As String = ""
+
+    Using dlg As New System.Windows.Forms.SaveFileDialog()
+        dlg.Title = "Salvar arquivo DXF"
+        dlg.Filter = "Arquivo DXF (*.dxf)|*.dxf"
+        dlg.FileName = System.IO.Path.GetFileNameWithoutExtension(doc.FullFileName) & ".dxf"
+        dlg.InitialDirectory = System.IO.Path.GetDirectoryName(doc.FullFileName)
+
+        If dlg.ShowDialog() <> System.Windows.Forms.DialogResult.OK Then
+            Exit Sub
+        End If
+
+        pasta = dlg.FileName
+    End Using
+
+    Dim relatorio As New StringBuilder()
+    Dim entidades As Integer = 0
+    Dim erros As Integer = 0
+
+    Dim tg As TransientGeometry = app.TransientGeometry
+    Dim plano As Inventor.Plane = TryCast(faceSelecionada.Geometry, Inventor.Plane)
+
+    If plano Is Nothing Then
+        MessageBox.Show("Não foi possível obter o plano geométrico da face.", "Exportador DXF")
+        Exit Sub
+    End If
+
+    ' ------------------------------------------------------------
+    ' SISTEMA DE COORDENADAS LOCAL XY
+    ' ------------------------------------------------------------
+
+    Dim origem As Point = plano.RootPoint
+    Dim normal As UnitVector = plano.Normal
+
+    Dim referencia As Vector
+
+    If Math.Abs(normal.X) < 0.9 Then
+        referencia = tg.CreateVector(1, 0, 0)
+    Else
+        referencia = tg.CreateVector(0, 1, 0)
+    End If
+
+    Dim eixoX As Vector = referencia.CrossProduct(normal.AsVector)
+    eixoX.Normalize()
+
+    Dim eixoY As Vector = normal.AsVector.CrossProduct(eixoX)
+    eixoY.Normalize()
+
+    ' Inventor trabalha em centímetros.
+    ' DXF será gravado em milímetros.
+
+    Dim dxf As New StringBuilder()
+
+    EscreverCabecalho(dxf)
+
+    ' ------------------------------------------------------------
+    ' PERCORRER OS EDGE LOOPS
+    ' ------------------------------------------------------------
+
+    Dim indiceLoop As Integer = 0
+
+    For Each loopAtual As EdgeLoop In faceSelecionada.EdgeLoops
+
+        indiceLoop += 1
+
+        Dim camada As String
+
+        If loopAtual.IsOuterEdgeLoop Then
+            camada = "CONTORNO_EXTERNO"
+        Else
+            camada = "CONTORNOS_INTERNOS"
+        End If
+
+        relatorio.AppendLine("")
+        relatorio.AppendLine("LOOP " & indiceLoop.ToString())
+        relatorio.AppendLine("CAMADA: " & camada)
+
+        Try
+
+            Dim primeiroUso As EdgeUse = loopAtual.EdgeUses.Item(1)
+            Dim usoAtual As EdgeUse = primeiroUso
+
+            Dim visitados As New HashSet(Of String)()
+            Dim contadorLoop As Integer = 0
+
+            Do
+
+                If usoAtual Is Nothing Then
+                    Throw New Exception("EdgeUse.Next retornou Nothing.")
+                End If
+
+                Dim chave As String = usoAtual.TransientKey.ToString()
+
+                If visitados.Contains(chave) Then
+                    Exit Do
+                End If
+
+                visitados.Add(chave)
+                contadorLoop += 1
+
+                Dim aresta As Edge = usoAtual.Edge
+
+                Try
+
+                    Dim tipo As CurveTypeEnum = aresta.GeometryType
+
+                    Select Case tipo
+
+                        Case CurveTypeEnum.kLineSegmentCurve
+
+                            ExportarLinha( _
+                                dxf, aresta, usoAtual, _
+                                origem, eixoX, eixoY, camada)
+
+                            entidades += 1
+                            relatorio.AppendLine("LINE exportada")
+
+                        Case CurveTypeEnum.kCircularArcCurve
+
+                            ExportarArco( _
+                                dxf, aresta, usoAtual, _
+                                origem, eixoX, eixoY, camada)
+
+                            entidades += 1
+                            relatorio.AppendLine("ARC exportado")
+
+                        Case CurveTypeEnum.kCircleCurve
+
+                            ExportarCirculo( _
+                                dxf, aresta, _
+                                origem, eixoX, eixoY, camada)
+
+                            entidades += 1
+                            relatorio.AppendLine("CIRCLE exportado")
+
+                        Case CurveTypeEnum.kBSplineCurve
+
+                            ExportarBSpline( _
+                                dxf, aresta, usoAtual, _
+                                origem, eixoX, eixoY, camada)
+
+                            entidades += 1
+                            relatorio.AppendLine("SPLINE exportada")
+
+                        Case Else
+
+                            erros += 1
+
+                            relatorio.AppendLine( _
+                                "TIPO NÃO IMPLEMENTADO: " & tipo.ToString())
+
+                    End Select
+
+                Catch exAresta As Exception
+
+                    erros += 1
+
+                    relatorio.AppendLine( _
+                        "ERRO NA ARESTA: " & exAresta.Message)
+
+                End Try
+
+                usoAtual = usoAtual.Next
+
+                If usoAtual Is Nothing Then
+                    Exit Do
+                End If
+
+            Loop While usoAtual.TransientKey <> primeiroUso.TransientKey
+
+            relatorio.AppendLine("Arestas percorridas: " & contadorLoop.ToString())
+
+        Catch exLoop As Exception
+
+            erros += 1
+            relatorio.AppendLine("ERRO NO LOOP: " & exLoop.Message)
+
+        End Try
+
+    Next
+
+    ' ------------------------------------------------------------
+    ' FINALIZAÇÃO DXF
+    ' ------------------------------------------------------------
+
+    EscreverFinal(dxf)
+
+    Try
+
+        Dim temporario As String = pasta & ".tmp"
+
+        System.IO.File.WriteAllText(temporario, dxf.ToString(), Encoding.ASCII)
+
+        If System.IO.File.Exists(pasta) Then
+            System.IO.File.Delete(pasta)
+        End If
+
+        System.IO.File.Move(temporario, pasta)
+
+    Catch ex As Exception
+
+        MessageBox.Show( _
+            "Erro ao gravar o DXF:" & vbCrLf & ex.Message, _
+            "Exportador DXF")
+
+        Exit Sub
+
+    End Try
+
+    Dim resumo As String = _
+        "EXPORTAÇÃO CONCLUÍDA" & vbCrLf & vbCrLf & _
+        "Entidades exportadas: " & entidades.ToString() & vbCrLf & _
+        "Erros: " & erros.ToString() & vbCrLf & vbCrLf & _
+        "Arquivo:" & vbCrLf & pasta & vbCrLf & vbCrLf & _
+        "Detalhes:" & vbCrLf & relatorio.ToString()
+
+    MessageBox.Show(resumo, "Exportador DXF")
+
+End Sub
+
+
+' ================================================================
+' COORDENADAS LOCAIS
+' ================================================================
+
+Sub ConverterPonto( _
+    ByVal p As Point, _
+    ByVal origem As Point, _
+    ByVal eixoX As Vector, _
+    ByVal eixoY As Vector, _
+    ByRef x As Double, _
+    ByRef y As Double)
+
+    Dim v As Vector = origem.VectorTo(p)
+
+    x = v.DotProduct(eixoX) * 10.0
+    y = v.DotProduct(eixoY) * 10.0
+
+End Sub
+
+
+Function Numero(ByVal valor As Double) As String
+
+    Return valor.ToString("0.###############", CultureInfo.InvariantCulture)
+
+End Function
+
+
+Sub Grupo(ByVal sb As StringBuilder, ByVal codigo As Integer, ByVal valor As String)
+
+    sb.AppendLine(codigo.ToString())
+    sb.AppendLine(valor)
+
+End Sub
+
+
+Sub GrupoD(ByVal sb As StringBuilder, ByVal codigo As Integer, ByVal valor As Double)
+
+    Grupo(sb, codigo, Numero(valor))
+
+End Sub
+
+
+Sub IniciarEntidade( _
+    ByVal sb As StringBuilder, _
+    ByVal tipo As String, _
+    ByVal camada As String)
+
+    Grupo(sb, 0, tipo)
+    Grupo(sb, 8, camada)
+
+End Sub
+
+
+' ================================================================
+' LINE
+' ================================================================
+
+Sub ExportarLinha( _
+    ByVal sb As StringBuilder, _
+    ByVal aresta As Edge, _
+    ByVal uso As EdgeUse, _
+    ByVal origem As Point, _
+    ByVal eixoX As Vector, _
+    ByVal eixoY As Vector, _
+    ByVal camada As String)
+
+    Dim p1 As Point
+    Dim p2 As Point
+
+    If uso.IsOpposedToEdge Then
+        p1 = aresta.StopVertex.Point
+        p2 = aresta.StartVertex.Point
+    Else
+        p1 = aresta.StartVertex.Point
+        p2 = aresta.StopVertex.Point
+    End If
+
+    Dim x1, y1, x2, y2 As Double
+
+    ConverterPonto(p1, origem, eixoX, eixoY, x1, y1)
+    ConverterPonto(p2, origem, eixoX, eixoY, x2, y2)
+
+    IniciarEntidade(sb, "LINE", camada)
+
+    GrupoD(sb, 10, x1)
+    GrupoD(sb, 20, y1)
+    GrupoD(sb, 30, 0)
+
+    GrupoD(sb, 11, x2)
+    GrupoD(sb, 21, y2)
+    GrupoD(sb, 31, 0)
+
+End Sub
+
+
+' ================================================================
+' CIRCLE
+' ================================================================
+
+Sub ExportarCirculo( _
+    ByVal sb As StringBuilder, _
+    ByVal aresta As Edge, _
+    ByVal origem As Point, _
+    ByVal eixoX As Vector, _
+    ByVal eixoY As Vector, _
+    ByVal camada As String)
+
+    Dim circulo As Inventor.Circle = TryCast(aresta.Geometry, Inventor.Circle)
+
+    If circulo Is Nothing Then
+        Throw New Exception("Não foi possível obter a geometria Circle.")
+    End If
+
+    Dim x, y As Double
+
+    ConverterPonto(circulo.Center, origem, eixoX, eixoY, x, y)
+
+    IniciarEntidade(sb, "CIRCLE", camada)
+
+    GrupoD(sb, 10, x)
+    GrupoD(sb, 20, y)
+    GrupoD(sb, 30, 0)
+
+    GrupoD(sb, 40, circulo.Radius * 10.0)
+
+End Sub
+
+
+' ================================================================
+' ARC
+' ================================================================
+
+Sub ExportarArco( _
+    ByVal sb As StringBuilder, _
+    ByVal aresta As Edge, _
+    ByVal uso As EdgeUse, _
+    ByVal origem As Point, _
+    ByVal eixoX As Vector, _
+    ByVal eixoY As Vector, _
+    ByVal camada As String)
+
+    Dim arco As Inventor.Arc3d = TryCast(aresta.Geometry, Inventor.Arc3d)
+
+    If arco Is Nothing Then
+        Throw New Exception("Não foi possível obter a geometria Arc3d.")
+    End If
+
+    Dim pInicial As Point
+    Dim pFinal As Point
+
+    If uso.IsOpposedToEdge Then
+        pInicial = aresta.StopVertex.Point
+        pFinal = aresta.StartVertex.Point
+    Else
+        pInicial = aresta.StartVertex.Point
+        pFinal = aresta.StopVertex.Point
+    End If
+
+    Dim cx, cy As Double
+    Dim sx, sy As Double
+    Dim ex, ey As Double
+
+    ConverterPonto(arco.Center, origem, eixoX, eixoY, cx, cy)
+    ConverterPonto(pInicial, origem, eixoX, eixoY, sx, sy)
+    ConverterPonto(pFinal, origem, eixoX, eixoY, ex, ey)
+
+    Dim angInicio As Double = Math.Atan2(sy - cy, sx - cx)
+    Dim angFim As Double = Math.Atan2(ey - cy, ex - cx)
+
+    Dim normalArco As Vector = arco.Normal.AsVector
+
+    Dim sentido As Double = normalArco.DotProduct(eixoX.CrossProduct(eixoY))
+
+    If sentido < 0 Then
+        Dim temp As Double = angInicio
+        angInicio = angFim
+        angFim = temp
+    End If
+
+    Dim grausInicio As Double = angInicio * 180.0 / Math.PI
+    Dim grausFim As Double = angFim * 180.0 / Math.PI
+
+    If grausInicio < 0 Then grausInicio += 360.0
+    If grausFim < 0 Then grausFim += 360.0
+
+    IniciarEntidade(sb, "ARC", camada)
+
+    GrupoD(sb, 10, cx)
+    GrupoD(sb, 20, cy)
+    GrupoD(sb, 30, 0)
+
+    GrupoD(sb, 40, arco.Radius * 10.0)
+
+    GrupoD(sb, 50, grausInicio)
+    GrupoD(sb, 51, grausFim)
+
+End Sub
+
+
+' ================================================================
+' BSPLINE
+' ================================================================
+
+Sub ExportarBSpline( _
+    ByVal sb As StringBuilder, _
+    ByVal aresta As Edge, _
+    ByVal uso As EdgeUse, _
+    ByVal origem As Point, _
+    ByVal eixoX As Vector, _
+    ByVal eixoY As Vector, _
+    ByVal camada As String)
+
+    Dim spline As Inventor.BSplineCurve = _
+        TryCast(aresta.Geometry, Inventor.BSplineCurve)
+
+    If spline Is Nothing Then
+        Throw New Exception("Não foi possível obter a geometria BSplineCurve.")
+    End If
+
+    Dim ordem As Integer = 0
+    Dim numeroPolos As Integer = 0
+    Dim numeroNos As Integer = 0
+
+    Dim racional As Boolean = False
+    Dim periodica As Boolean = False
+    Dim fechada As Boolean = False
+    Dim planar As Boolean = False
+
+    Dim vetorPlano(2) As Double
+
+    spline.GetBSplineInfo( _
+        ordem, numeroPolos, numeroNos, _
+        racional, periodica, fechada, planar, vetorPlano)
+
+    Dim polos() As Double = Nothing
+    Dim nos() As Double = Nothing
+    Dim pesos() As Double = Nothing
+
+    spline.GetBSplineData(polos, nos, pesos)
+
+    If polos Is Nothing OrElse nos Is Nothing Then
+        Throw New Exception("Dados da B-Spline não foram retornados.")
+    End If
+
+    Dim flags As Integer = 8
+
+    If fechada Then flags += 1
+    If periodica Then flags += 2
+    If racional Then flags += 4
+    If planar Then flags += 8
+
+    ' A flag planar é 8 e a flag 3D é 8 também na especificação DXF.
+    ' Como a curva pertence à face selecionada, os polos serão
+    ' projetados no sistema XY local.
+
+    flags = 0
+
+    If fechada Then flags += 1
+    If periodica Then flags += 2
+    If racional Then flags += 4
+    If planar Then flags += 8
+
+    IniciarEntidade(sb, "SPLINE", camada)
+
+    Grupo(sb, 100, "AcDbSpline")
+    Grupo(sb, 70, flags)
+
+    Grupo(sb, 71, ordem - 1)
+    Grupo(sb, 72, numeroNos)
+    Grupo(sb, 73, numeroPolos)
+
+    Grupo(sb, 74, 0)
+    Grupo(sb, 42, "0.0000000001")
+    Grupo(sb, 43, "0.0000000001")
+    Grupo(sb, 44, "0.0000000001")
+
+    ' Nós
+
+    For i As Integer = 0 To numeroNos - 1
+
+        GrupoD(sb, 40, CDbl(nos(i)))
+
+    Next
+
+    ' Pesos: somente quando a spline é racional.
+
+    If racional Then
+
+        If pesos Is Nothing Then
+            Throw New Exception("B-Spline racional sem vetor de pesos.")
+        End If
+
+        For i As Integer = 0 To numeroPolos - 1
+
+            GrupoD(sb, 41, CDbl(pesos(i)))
+
+        Next
+
+    End If
+
+    ' Pontos de controle.
+    ' Cada polo permanece independente.
+    ' Não existe união nem aproximação por segmentos.
+
+    For i As Integer = 0 To numeroPolos - 1
+
+        Dim px As Double = CDbl(polos(i * 3))
+        Dim py As Double = CDbl(polos(i * 3 + 1))
+        Dim pz As Double = CDbl(polos(i * 3 + 2))
+
+        Dim ponto As Point = _
+            ThisApplication.TransientGeometry.CreatePoint(px, py, pz)
+
+        Dim x, y As Double
+
+        ConverterPonto(ponto, origem, eixoX, eixoY, x, y)
+
+        GrupoD(sb, 10, x)
+        GrupoD(sb, 20, y)
+        GrupoD(sb, 30, 0)
+
+    Next
+
+End Sub
+
+
+' ================================================================
+' CABEÇALHO DXF R2000
+' ================================================================
+
+Sub EscreverCabecalho(ByVal sb As StringBuilder)
+
+    Grupo(sb, 0, "SECTION")
+    Grupo(sb, 2, "HEADER")
+
+    Grupo(sb, 9, "$ACADVER")
+    Grupo(sb, 1, "AC1015")
+
+    Grupo(sb, 9, "$INSUNITS")
+    Grupo(sb, 70, "4")
+
+    Grupo(sb, 9, "$MEASUREMENT")
+    Grupo(sb, 70, "1")
+
+    Grupo(sb, 9, "$LUNITS")
+    Grupo(sb, 70, "2")
+
+    Grupo(sb, 9, "$LUPREC")
+    Grupo(sb, 70, "6")
+
+    Grupo(sb, 0, "ENDSEC")
+
+    ' TABELAS
+
+    Grupo(sb, 0, "SECTION")
+    Grupo(sb, 2, "TABLES")
+
+    Grupo(sb, 0, "TABLE")
+    Grupo(sb, 2, "LTYPE")
+    Grupo(sb, 70, "1")
+
+    Grupo(sb, 0, "LTYPE")
+    Grupo(sb, 100, "AcDbSymbolTableRecord")
+    Grupo(sb, 100, "AcDbLinetypeTableRecord")
+    Grupo(sb, 2, "CONTINUOUS")
+    Grupo(sb, 70, "0")
+    Grupo(sb, 3, "Solid line")
+    Grupo(sb, 72, "65")
+    Grupo(sb, 73, "0")
+    Grupo(sb, 40, "0")
+
+    Grupo(sb, 0, "ENDTAB")
+
+    Grupo(sb, 0, "TABLE")
+    Grupo(sb, 2, "LAYER")
+    Grupo(sb, 70, "3")
+
+    CriarLayer(sb, "0", 7)
+    CriarLayer(sb, "CONTORNO_EXTERNO", 1)
+    CriarLayer(sb, "CONTORNOS_INTERNOS", 3)
+
+    Grupo(sb, 0, "ENDTAB")
+
+    Grupo(sb, 0, "ENDSEC")
+
+    ' ENTIDADES
+
+    Grupo(sb, 0, "SECTION")
+    Grupo(sb, 2, "ENTITIES")
+
+End Sub
+
+
+Sub CriarLayer( _
+    ByVal sb As StringBuilder, _
+    ByVal nome As String, _
+    ByVal cor As Integer)
+
+    Grupo(sb, 0, "LAYER")
+    Grupo(sb, 100, "AcDbSymbolTableRecord")
+    Grupo(sb, 100, "AcDbLayerTableRecord")
+    Grupo(sb, 2, nome)
+    Grupo(sb, 70, "0")
+    Grupo(sb, 62, cor)
+    Grupo(sb, 6, "CONTINUOUS")
+
+End Sub
+
+
+' ================================================================
+' FINAL DXF
+' ================================================================
+
+Sub EscreverFinal(ByVal sb As StringBuilder)
+
+    Grupo(sb, 0, "ENDSEC")
+    Grupo(sb, 0, "EOF")
+
+End Sub
