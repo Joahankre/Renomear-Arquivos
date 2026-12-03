@@ -1,0 +1,1662 @@
+Imports Inventor
+Imports System
+Imports System.IO
+Imports System.Text
+Imports System.Globalization
+
+'=========================================================
+' EXPORTADOR DXF - INVENTOR 2020
+'
+' PRIMEIRA TENTATIVA: EXPORTACAO ORIGINAL
+' RECUPERACAO 1: CURVE EVALUATOR
+' RECUPERACAO 2: EDGE.CALCULATESTROKES
+'
+' LINE       -> LINE
+' ARC        -> ARC
+' CIRCLE     -> CIRCLE
+' B-SPLINE   -> ORIGINAL / RECUPERACAO LINE
+' ELLIPTICAL -> ORIGINAL / RECUPERACAO LINE
+'
+' CORES DE CORTE CONFORME ESPESSURA
+' TEXTO SEMPRE VERDE
+'
+' UNIDADES: mm
+' TOLERANCIA DA RECUPERACAO: 0.01 mm
+'
+' SEM UNIAO DE SEGMENTOS
+' SEM POLILINHAS
+' SEM ALTERACAO DA GEOMETRIA ORIGINAL
+'=========================================================
+
+Sub Main()
+
+    Dim TOLERANCIA_ELIPSE_MM As Double = 0.01
+
+    Dim oDoc As Inventor.Document = ThisDoc.Document
+
+    If oDoc.DocumentType <> DocumentTypeEnum.kPartDocumentObject Then
+        MessageBox.Show("Abra uma peca antes de executar.", "DXF")
+        Return
+    End If
+
+    Dim oPart As Inventor.PartDocument =
+        CType(oDoc, Inventor.PartDocument)
+
+    Dim EspessuraMM As Double
+
+    Try
+        EspessuraMM = GetSheetThickness(oPart)
+    Catch ex As Exception
+        MessageBox.Show(
+            "Nao foi possivel identificar a espessura:" &
+            vbCrLf & ex.Message,
+            "DXF")
+        Return
+    End Try
+
+    '-----------------------------------------------------
+    ' COR CONFORME ESPESSURA
+    '-----------------------------------------------------
+
+    Dim R As Integer = 255
+    Dim G As Integer = 255
+    Dim B As Integer = 0
+
+    Dim DescricaoCor As String = ""
+
+    DefinirCorEspessura(
+        EspessuraMM,
+        R, G, B,
+        DescricaoCor)
+
+    ThisApplication.StatusBarText =
+        "Selecione uma face plana"
+
+    Dim entity As Object =
+        ThisApplication.CommandManager.Pick(
+            SelectionFilterEnum.kPartFaceFilter,
+            "Selecione uma face plana para exportar")
+
+    If entity Is Nothing Then Return
+
+    Dim oFace As Inventor.Face =
+        TryCast(entity, Inventor.Face)
+
+    If oFace Is Nothing Then Return
+
+    If oFace.SurfaceType <> SurfaceTypeEnum.kPlaneSurface Then
+        MessageBox.Show(
+            "A face selecionada nao e plana.",
+            "DXF")
+        Return
+    End If
+
+    Dim DXF_FileName As String =
+        ThisDoc.PathAndFileName(False) & ".dxf"
+
+    Dim Total As Integer = 0
+    Dim Erros As Integer = 0
+    Dim Recuperadas As Integer = 0
+
+    Dim Relatorio As New StringBuilder
+
+    Try
+
+        ProcessFace(
+            oFace,
+            DXF_FileName,
+            R, G, B,
+            TOLERANCIA_ELIPSE_MM,
+            Total,
+            Erros,
+            Recuperadas,
+            Relatorio)
+
+        Dim Resultado As String =
+            "DXF exportado:" & vbCrLf &
+            DXF_FileName & vbCrLf & vbCrLf &
+            "Espessura: " &
+            EspessuraMM.ToString("0.00") & " mm" &
+            vbCrLf &
+            "Cor do corte: " & DescricaoCor &
+            vbCrLf &
+            "RGB: (" & R & ", " & G & ", " & B & ")" &
+            vbCrLf &
+            "Texto: Verde (77, 166, 77)" &
+            vbCrLf &
+            "Tolerancia da recuperacao: " &
+            TOLERANCIA_ELIPSE_MM.ToString("0.00") & " mm" &
+            vbCrLf & vbCrLf &
+            "Entidades exportadas: " & Total &
+            vbCrLf &
+            "Geometrias recuperadas: " & Recuperadas &
+            vbCrLf &
+            "Entidades nao exportadas: " & Erros
+
+        If Erros > 0 Then
+            Resultado &= vbCrLf & vbCrLf & Relatorio.ToString()
+        End If
+
+        MessageBox.Show(Resultado, "Exportacao DXF")
+
+    Catch ex As Exception
+
+        MessageBox.Show(
+            "Erro na exportacao:" & vbCrLf & ex.Message,
+            "DXF")
+
+    End Try
+
+End Sub
+
+
+'=========================================================
+' DEFINIR COR CONFORME ESPESSURA
+'=========================================================
+
+Sub DefinirCorEspessura(
+    EspessuraMM As Double,
+    ByRef R As Integer,
+    ByRef G As Integer,
+    ByRef B As Integer,
+    ByRef DescricaoCor As String)
+
+    Select Case Math.Round(EspessuraMM, 1)
+
+        Case 1.2
+            R = 77
+            G = 255
+            B = 77
+            DescricaoCor = "1,2 mm - RGB(77, 255, 77)"
+
+        Case 1.5
+            R = 255
+            G = 166
+            B = 211
+            DescricaoCor = "1,5 mm - RGB(255, 166, 211)"
+
+        Case 2.0
+            R = 255
+            G = 255
+            B = 121
+            DescricaoCor = "2,0 mm - RGB(255, 255, 121)"
+
+        Case 3.0
+            R = 255
+            G = 166
+            B = 166
+            DescricaoCor = "3,0 mm - RGB(255, 166, 166)"
+
+        Case 4.0
+            R = 166
+            G = 77
+            B = 255
+            DescricaoCor = "4,0 mm - RGB(166, 77, 255)"
+
+        Case 5.0
+            R = 77
+            G = 166
+            B = 166
+            DescricaoCor = "5,0 mm - RGB(77, 166, 166)"
+
+        Case 6.0
+            R = 255
+            G = 166
+            B = 121
+            DescricaoCor = "6,0 mm - RGB(255, 166, 121)"
+
+        Case Else
+            R = 255
+            G = 255
+            B = 0
+            DescricaoCor =
+                "Espessura sem cor cadastrada - Amarelo padrao"
+
+    End Select
+
+End Sub
+
+
+'=========================================================
+' PROCESSAR FACE
+'=========================================================
+
+Sub ProcessFace(
+    oFace As Inventor.Face,
+    DXF_FileName As String,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    TOLERANCIA_ELIPSE_MM As Double,
+    ByRef Total As Integer,
+    ByRef Erros As Integer,
+    ByRef Recuperadas As Integer,
+    Relatorio As StringBuilder)
+
+    Using File As New StreamWriter(
+        DXF_FileName, False, Encoding.ASCII)
+
+        DXFHeader(File)
+
+        DXFCreateLayers(
+            File,
+            R, G, B)
+
+        For Each oEL As Inventor.EdgeLoop In oFace.EdgeLoops
+
+            Dim LayerName As String
+
+            If oEL.IsOuterEdgeLoop Then
+                LayerName = "CUT_OUTER"
+            Else
+                LayerName = "CUT_INNER"
+            End If
+
+            For Each oEdge As Inventor.Edge In oEL.Edges
+
+                Dim ErroAresta As String = ""
+                Dim FoiRecuperada As Boolean = False
+
+                Dim Conteudo As String =
+                    ExportarArestaSegura(
+                        oEdge,
+                        LayerName,
+                        R, G, B,
+                        TOLERANCIA_ELIPSE_MM,
+                        Total,
+                        FoiRecuperada,
+                        ErroAresta)
+
+                If Conteudo IsNot Nothing Then
+
+                    File.Write(Conteudo)
+
+                    If FoiRecuperada Then
+
+                        Recuperadas += 1
+
+                        Relatorio.AppendLine(
+                            "RECUPERADA: " &
+                            oEdge.GeometryType.ToString() &
+                            " - " & ErroAresta)
+
+                    End If
+
+                Else
+
+                    Erros += 1
+
+                    Relatorio.AppendLine(
+                        "FALHA: " &
+                        oEdge.GeometryType.ToString() &
+                        " - " & ErroAresta)
+
+                End If
+
+            Next
+
+        Next
+
+        '-------------------------------------------------
+        ' TEXT - SEMPRE VERDE RGB (77,166,77)
+        '-------------------------------------------------
+
+        DXFAddText(File, "Text Line 1", 0, 0)
+        DXFAddText(File, "Text Line 2", 0, -5)
+        DXFAddText(File, "Text Line 3", 0, -10)
+        DXFAddText(File, "Text Line 4", 0, -15)
+        DXFAddText(File, "Text Line 5", 0, -20)
+
+        Total += 5
+
+        DXFFooter(File)
+
+    End Using
+
+End Sub
+
+
+'=========================================================
+' EXPORTACAO SEGURA DE UMA ARESTA
+'
+' 1 - ROTINA ORIGINAL
+' 2 - RECUPERACAO CURVE EVALUATOR
+' 3 - RECUPERACAO EDGE.CALCULATESTROKES
+'
+' CADA TENTATIVA USA UM BUFFER INDEPENDENTE.
+'=========================================================
+
+Function ExportarArestaSegura(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    ToleranciaMM As Double,
+    ByRef Total As Integer,
+    ByRef FoiRecuperada As Boolean,
+    ByRef ErroAresta As String) As String
+
+    FoiRecuperada = False
+    ErroAresta = ""
+
+    Dim TotalInicial As Integer = Total
+
+    '-----------------------------------------------------
+    ' TENTATIVA 1 - EXPORTACAO ORIGINAL
+    '-----------------------------------------------------
+
+    Try
+
+        Using Buffer As New MemoryStream()
+
+            Using Escritor As New StreamWriter(
+                Buffer, Encoding.ASCII)
+
+                ExportarArestaOriginal(
+                    oEdge,
+                    LayerName,
+                    Escritor,
+                    R, G, B,
+                    ToleranciaMM,
+                    Total)
+
+                Escritor.Flush()
+
+                Return Encoding.ASCII.GetString(
+                    Buffer.ToArray())
+
+            End Using
+
+        End Using
+
+    Catch exOriginal As Exception
+
+        Total = TotalInicial
+
+        ErroAresta =
+            "Erro na exportacao original: " &
+            exOriginal.Message
+
+    End Try
+
+    '-----------------------------------------------------
+    ' TENTATIVA 2 - CURVE EVALUATOR
+    '-----------------------------------------------------
+
+    Try
+
+        Using BufferRecuperacao As New MemoryStream()
+
+            Using EscritorRecuperacao As New StreamWriter(
+                BufferRecuperacao, Encoding.ASCII)
+
+                ConverterArestaParaLines(
+                    oEdge,
+                    LayerName,
+                    EscritorRecuperacao,
+                    R, G, B,
+                    ToleranciaMM,
+                    Total)
+
+                EscritorRecuperacao.Flush()
+
+                FoiRecuperada = True
+
+                ErroAresta &=
+                    " Recuperacao 1: Curve Evaluator."
+
+                Return Encoding.ASCII.GetString(
+                    BufferRecuperacao.ToArray())
+
+            End Using
+
+        End Using
+
+    Catch exRecuperacao1 As Exception
+
+        Total = TotalInicial
+
+        ErroAresta &=
+            vbCrLf &
+            "Erro na recuperacao 1: " &
+            exRecuperacao1.Message
+
+    End Try
+
+    '-----------------------------------------------------
+    ' TENTATIVA 3 - EDGE.CALCULATESTROKES
+    '-----------------------------------------------------
+
+    Try
+
+        Using BufferRecuperacao2 As New MemoryStream()
+
+            Using EscritorRecuperacao2 As New StreamWriter(
+                BufferRecuperacao2, Encoding.ASCII)
+
+                ConverterArestaCalculateStrokes(
+                    oEdge,
+                    LayerName,
+                    EscritorRecuperacao2,
+                    R, G, B,
+                    ToleranciaMM,
+                    Total)
+
+                EscritorRecuperacao2.Flush()
+
+                FoiRecuperada = True
+
+                ErroAresta &=
+                    " Recuperacao 2: Edge.CalculateStrokes."
+
+                Return Encoding.ASCII.GetString(
+                    BufferRecuperacao2.ToArray())
+
+            End Using
+
+        End Using
+
+    Catch exRecuperacao2 As Exception
+
+        Total = TotalInicial
+
+        ErroAresta &=
+            vbCrLf &
+            "Erro na recuperacao 2: " &
+            exRecuperacao2.Message
+
+        Return Nothing
+
+    End Try
+
+End Function
+
+
+'=========================================================
+' EXPORTACAO ORIGINAL
+'=========================================================
+
+Sub ExportarArestaOriginal(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    ToleranciaMM As Double,
+    ByRef Total As Integer)
+
+    Select Case oEdge.GeometryType
+
+        Case CurveTypeEnum.kLineCurve,
+             CurveTypeEnum.kLineSegmentCurve
+
+            WriteDXFLine(
+                oEdge, LayerName, File, R, G, B)
+
+            Total += 1
+
+        Case CurveTypeEnum.kCircularArcCurve
+
+            WriteDXFArc(
+                oEdge, LayerName, File, R, G, B)
+
+            Total += 1
+
+        Case CurveTypeEnum.kCircleCurve
+
+            WriteDXFCircle(
+                oEdge, LayerName, File, R, G, B)
+
+            Total += 1
+
+        Case CurveTypeEnum.kBSplineCurve
+
+            WriteDXFBsplineAsLines(
+                oEdge,
+                LayerName,
+                File,
+                R, G, B,
+                ToleranciaMM,
+                Total)
+
+        Case CurveTypeEnum.kEllipticalArcCurve
+
+            WriteDXFEllipticalArc(
+                oEdge,
+                LayerName,
+                File,
+                R, G, B,
+                ToleranciaMM,
+                Total)
+
+        Case Else
+
+            Throw New Exception(
+                "Tipo de geometria nao tratado pela exportacao original.")
+
+    End Select
+
+End Sub
+
+
+'=========================================================
+' RECUPERACAO 1 - CURVE EVALUATOR
+'=========================================================
+
+Sub ConverterArestaParaLines(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    ToleranciaMM As Double,
+    ByRef Total As Integer)
+
+    Dim oEvaluator As Inventor.CurveEvaluator =
+        oEdge.Evaluator
+
+    Dim ParamMin As Double = 0
+    Dim ParamMax As Double = 0
+
+    oEvaluator.GetParamExtents(
+        ParamMin,
+        ParamMax)
+
+    If ParamMax <= ParamMin Then
+        Throw New Exception(
+            "Intervalo parametrico invalido.")
+    End If
+
+    Dim ToleranciaCM As Double =
+        ToleranciaMM / 10.0
+
+    Dim VertexCount As Integer = 0
+    Dim VertexCoordinates() As Double = Nothing
+
+    oEvaluator.GetStrokes(
+        ParamMin,
+        ParamMax,
+        ToleranciaCM,
+        VertexCount,
+        VertexCoordinates)
+
+    If VertexCount < 2 Then
+        Throw New Exception(
+            "A geometria nao gerou pontos suficientes.")
+    End If
+
+    If VertexCoordinates Is Nothing Then
+        Throw New Exception(
+            "O Inventor nao retornou coordenadas.")
+    End If
+
+    If VertexCoordinates.Length < VertexCount * 3 Then
+        Throw New Exception(
+            "Coordenadas incompletas.")
+    End If
+
+    Dim PInicial As Inventor.Point =
+        oEdge.StartVertex.Point
+
+    Dim PFinal As Inventor.Point =
+        oEdge.StopVertex.Point
+
+    Dim UltimoIndice As Integer =
+        (VertexCount - 1) * 3
+
+    Dim DistInicio As Double =
+        Distancia3D(
+            VertexCoordinates(0),
+            VertexCoordinates(1),
+            VertexCoordinates(2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim DistFinal As Double =
+        Distancia3D(
+            VertexCoordinates(UltimoIndice),
+            VertexCoordinates(UltimoIndice + 1),
+            VertexCoordinates(UltimoIndice + 2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim Inverter As Boolean =
+        (DistFinal < DistInicio)
+
+    For i As Integer = 0 To VertexCount - 2
+
+        Dim Indice1 As Integer
+        Dim Indice2 As Integer
+
+        If Inverter Then
+
+            Indice1 = (VertexCount - 1 - i) * 3
+            Indice2 = (VertexCount - 2 - i) * 3
+
+        Else
+
+            Indice1 = i * 3
+            Indice2 = (i + 1) * 3
+
+        End If
+
+        Dim X1 As Double
+        Dim Y1 As Double
+        Dim Z1 As Double
+
+        Dim X2 As Double
+        Dim Y2 As Double
+        Dim Z2 As Double
+
+        If i = 0 Then
+
+            X1 = PInicial.X
+            Y1 = PInicial.Y
+            Z1 = PInicial.Z
+
+        Else
+
+            X1 = VertexCoordinates(Indice1)
+            Y1 = VertexCoordinates(Indice1 + 1)
+            Z1 = VertexCoordinates(Indice1 + 2)
+
+        End If
+
+        If i = VertexCount - 2 Then
+
+            X2 = PFinal.X
+            Y2 = PFinal.Y
+            Z2 = PFinal.Z
+
+        Else
+
+            X2 = VertexCoordinates(Indice2)
+            Y2 = VertexCoordinates(Indice2 + 1)
+            Z2 = VertexCoordinates(Indice2 + 2)
+
+        End If
+
+        WriteDXFLineCoordinates(
+            X1, Y1, Z1,
+            X2, Y2, Z2,
+            LayerName,
+            File,
+            R, G, B)
+
+        Total += 1
+
+    Next
+
+End Sub
+
+
+'=========================================================
+' RECUPERACAO 2 - EDGE.CALCULATESTROKES
+'
+' BASEADA NA ROTINA LEGADA FORNECIDA
+' CONVERTE SOMENTE ESTA ARESTA
+' CADA TRECHO E UMA ENTIDADE LINE INDEPENDENTE
+'=========================================================
+
+Sub ConverterArestaCalculateStrokes(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    ToleranciaMM As Double,
+    ByRef Total As Integer)
+
+    Dim lVertexCount As Long = 0
+    Dim lSegmentCount As Long = 0
+
+    Dim adVertexCoords() As Double = {}
+    Dim alVertexIndices() As Integer = {}
+
+    Dim ToleranciaCM As Double =
+        ToleranciaMM / 10.0
+
+    oEdge.CalculateStrokes(
+        ToleranciaCM,
+        lVertexCount,
+        lSegmentCount,
+        adVertexCoords,
+        alVertexIndices)
+
+    If lVertexCount < 2 Then
+        Throw New Exception(
+            "CalculateStrokes nao retornou vertices suficientes.")
+    End If
+
+    If adVertexCoords Is Nothing Then
+        Throw New Exception(
+            "CalculateStrokes nao retornou coordenadas.")
+    End If
+
+    If adVertexCoords.Length < lVertexCount * 3 Then
+        Throw New Exception(
+            "CalculateStrokes retornou coordenadas incompletas.")
+    End If
+
+    Dim PInicial As Inventor.Point =
+        oEdge.StartVertex.Point
+
+    Dim PFinal As Inventor.Point =
+        oEdge.StopVertex.Point
+
+    Dim UltimoIndice As Integer =
+        CInt((lVertexCount - 1) * 3)
+
+    Dim DistInicio As Double =
+        Distancia3D(
+            adVertexCoords(0),
+            adVertexCoords(1),
+            adVertexCoords(2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim DistFinal As Double =
+        Distancia3D(
+            adVertexCoords(UltimoIndice),
+            adVertexCoords(UltimoIndice + 1),
+            adVertexCoords(UltimoIndice + 2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim Inverter As Boolean =
+        (DistFinal < DistInicio)
+
+    For i As Integer = 0 To CInt(lVertexCount) - 2
+
+        Dim Indice1 As Integer
+        Dim Indice2 As Integer
+
+        If Inverter Then
+
+            Indice1 =
+                (CInt(lVertexCount) - 1 - i) * 3
+
+            Indice2 =
+                (CInt(lVertexCount) - 2 - i) * 3
+
+        Else
+
+            Indice1 = i * 3
+            Indice2 = (i + 1) * 3
+
+        End If
+
+        Dim X1 As Double
+        Dim Y1 As Double
+        Dim Z1 As Double
+
+        Dim X2 As Double
+        Dim Y2 As Double
+        Dim Z2 As Double
+
+        If i = 0 Then
+
+            X1 = PInicial.X
+            Y1 = PInicial.Y
+            Z1 = PInicial.Z
+
+        Else
+
+            X1 = adVertexCoords(Indice1)
+            Y1 = adVertexCoords(Indice1 + 1)
+            Z1 = adVertexCoords(Indice1 + 2)
+
+        End If
+
+        If i = CInt(lVertexCount) - 2 Then
+
+            X2 = PFinal.X
+            Y2 = PFinal.Y
+            Z2 = PFinal.Z
+
+        Else
+
+            X2 = adVertexCoords(Indice2)
+            Y2 = adVertexCoords(Indice2 + 1)
+            Z2 = adVertexCoords(Indice2 + 2)
+
+        End If
+
+        WriteDXFLineCoordinates(
+            X1, Y1, Z1,
+            X2, Y2, Z2,
+            LayerName,
+            File,
+            R, G, B)
+
+        Total += 1
+
+    Next
+
+End Sub
+
+
+'=========================================================
+' CABECALHO DXF
+'=========================================================
+
+Sub DXFHeader(File As StreamWriter)
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("HEADER")
+
+    File.WriteLine("9")
+    File.WriteLine("$ACADVER")
+    File.WriteLine("1")
+    File.WriteLine("AC1015")
+
+    File.WriteLine("9")
+    File.WriteLine("$INSUNITS")
+    File.WriteLine("70")
+    File.WriteLine("4")
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+End Sub
+
+
+'=========================================================
+' CAMADAS
+'=========================================================
+
+Sub DXFCreateLayers(
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("TABLES")
+
+    File.WriteLine("0")
+    File.WriteLine("TABLE")
+    File.WriteLine("2")
+    File.WriteLine("LAYER")
+    File.WriteLine("70")
+    File.WriteLine("3")
+
+    DXFAddLayer(
+        File,
+        "CUT_OUTER",
+        2,
+        R, G, B)
+
+    DXFAddLayer(
+        File,
+        "CUT_INNER",
+        2,
+        R, G, B)
+
+    DXFAddLayer(
+        File,
+        "TEXT",
+        3,
+        77, 166, 77)
+
+    File.WriteLine("0")
+    File.WriteLine("ENDTAB")
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("ENTITIES")
+
+End Sub
+
+
+Sub DXFAddLayer(
+    File As StreamWriter,
+    LayerName As String,
+    LayerColor As Integer,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    File.WriteLine("0")
+    File.WriteLine("LAYER")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbSymbolTableRecord")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbLayerTableRecord")
+
+    File.WriteLine("2")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("70")
+    File.WriteLine("0")
+
+    File.WriteLine("62")
+    File.WriteLine(LayerColor)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("6")
+    File.WriteLine("CONTINUOUS")
+
+End Sub
+
+
+'=========================================================
+' LINE - ARESTAS ORIGINAIS
+'=========================================================
+
+Sub WriteDXFLine(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    Dim P1 As Inventor.Point =
+        oEdge.StartVertex.Point
+
+    Dim P2 As Inventor.Point =
+        oEdge.StopVertex.Point
+
+    WriteDXFLineCoordinates(
+        P1.X, P1.Y, P1.Z,
+        P2.X, P2.Y, P2.Z,
+        LayerName,
+        File,
+        R, G, B)
+
+End Sub
+
+
+'=========================================================
+' GRAVAR UMA ENTIDADE LINE POR COORDENADAS
+'=========================================================
+
+Sub WriteDXFLineCoordinates(
+    X1 As Double, Y1 As Double, Z1 As Double,
+    X2 As Double, Y2 As Double, Z2 As Double,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    File.WriteLine("0")
+    File.WriteLine("LINE")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbEntity")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbLine")
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(X1 * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(Y1 * 10))
+
+    File.WriteLine("30")
+    File.WriteLine(DXFNumber(Z1 * 10))
+
+    File.WriteLine("11")
+    File.WriteLine(DXFNumber(X2 * 10))
+
+    File.WriteLine("21")
+    File.WriteLine(DXFNumber(Y2 * 10))
+
+    File.WriteLine("31")
+    File.WriteLine(DXFNumber(Z2 * 10))
+
+End Sub
+
+
+'=========================================================
+' ARC
+'=========================================================
+
+Sub WriteDXFArc(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    Dim oArc As Inventor.Arc3d =
+        CType(oEdge.Geometry, Inventor.Arc3d)
+
+    Dim C As Inventor.Point = oArc.Center
+
+    Dim A1 As Double =
+        Math.Atan2(
+            oArc.StartPoint.Y - C.Y,
+            oArc.StartPoint.X - C.X) * 180 / Math.PI
+
+    Dim A2 As Double =
+        Math.Atan2(
+            oArc.EndPoint.Y - C.Y,
+            oArc.EndPoint.X - C.X) * 180 / Math.PI
+
+    If oArc.Normal.Z < 0 Then
+
+        Dim T As Double = A1
+        A1 = A2
+        A2 = T
+
+    End If
+
+    A1 = NormalizeAngle(A1)
+    A2 = NormalizeAngle(A2)
+
+    File.WriteLine("0")
+    File.WriteLine("ARC")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbEntity")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbCircle")
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(C.X * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(C.Y * 10))
+
+    File.WriteLine("30")
+    File.WriteLine(DXFNumber(C.Z * 10))
+
+    File.WriteLine("40")
+    File.WriteLine(DXFNumber(oArc.Radius * 10))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbArc")
+
+    File.WriteLine("50")
+    File.WriteLine(DXFNumber(A1))
+
+    File.WriteLine("51")
+    File.WriteLine(DXFNumber(A2))
+
+End Sub
+
+
+'=========================================================
+' CIRCLE
+'=========================================================
+
+Sub WriteDXFCircle(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer)
+
+    Dim oCircle As Inventor.Circle =
+        CType(oEdge.Geometry, Inventor.Circle)
+
+    File.WriteLine("0")
+    File.WriteLine("CIRCLE")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbEntity")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbCircle")
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(oCircle.Center.X * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(oCircle.Center.Y * 10))
+
+    File.WriteLine("30")
+    File.WriteLine(DXFNumber(oCircle.Center.Z * 10))
+
+    File.WriteLine("40")
+    File.WriteLine(DXFNumber(oCircle.Radius * 10))
+
+End Sub
+
+
+'=========================================================
+' B-SPLINE - ROTINA ORIGINAL
+'=========================================================
+
+Sub WriteDXFBsplineAsLines(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    TOLERANCIA_ELIPSE_MM As Double,
+    ByRef Total As Integer)
+
+    Dim oSpline As Inventor.BSplineCurve =
+        TryCast(oEdge.Geometry, Inventor.BSplineCurve)
+
+    If oSpline Is Nothing Then
+        Throw New Exception(
+            "Nao foi possivel obter a geometria BSplineCurve.")
+    End If
+
+    Dim oEvaluator As Inventor.CurveEvaluator =
+        oSpline.Evaluator
+
+    Dim ParamMin As Double = 0
+    Dim ParamMax As Double = 0
+
+    oEvaluator.GetParamExtents(
+        ParamMin,
+        ParamMax)
+
+    If ParamMax <= ParamMin Then
+        Throw New Exception(
+            "Intervalo parametrico da B-Spline invalido.")
+    End If
+
+    Dim ToleranciaCM As Double =
+        TOLERANCIA_ELIPSE_MM / 10.0
+
+    Dim VertexCount As Integer = 0
+    Dim VertexCoordinates() As Double = Nothing
+
+    oEvaluator.GetStrokes(
+        ParamMin,
+        ParamMax,
+        ToleranciaCM,
+        VertexCount,
+        VertexCoordinates)
+
+    If VertexCount < 2 Then
+        Throw New Exception(
+            "A B-Spline nao gerou pontos suficientes.")
+    End If
+
+    If VertexCoordinates Is Nothing Then
+        Throw New Exception(
+            "O Inventor nao retornou as coordenadas da B-Spline.")
+    End If
+
+    If VertexCoordinates.Length < VertexCount * 3 Then
+        Throw New Exception(
+            "Coordenadas incompletas na B-Spline.")
+    End If
+
+    Dim PInicial As Inventor.Point =
+        oEdge.StartVertex.Point
+
+    Dim PFinal As Inventor.Point =
+        oEdge.StopVertex.Point
+
+    Dim DistInicio As Double =
+        Distancia3D(
+            VertexCoordinates(0),
+            VertexCoordinates(1),
+            VertexCoordinates(2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim UltimoIndice As Integer =
+        (VertexCount - 1) * 3
+
+    Dim DistFinal As Double =
+        Distancia3D(
+            VertexCoordinates(UltimoIndice),
+            VertexCoordinates(UltimoIndice + 1),
+            VertexCoordinates(UltimoIndice + 2),
+            PInicial.X,
+            PInicial.Y,
+            PInicial.Z)
+
+    Dim Inverter As Boolean =
+        (DistFinal < DistInicio)
+
+    For i As Integer = 0 To VertexCount - 2
+
+        Dim Indice1 As Integer
+        Dim Indice2 As Integer
+
+        If Inverter Then
+
+            Indice1 = (VertexCount - 1 - i) * 3
+            Indice2 = (VertexCount - 2 - i) * 3
+
+        Else
+
+            Indice1 = i * 3
+            Indice2 = (i + 1) * 3
+
+        End If
+
+        Dim X1 As Double
+        Dim Y1 As Double
+        Dim Z1 As Double
+
+        Dim X2 As Double
+        Dim Y2 As Double
+        Dim Z2 As Double
+
+        If i = 0 Then
+
+            X1 = PInicial.X
+            Y1 = PInicial.Y
+            Z1 = PInicial.Z
+
+        Else
+
+            X1 = VertexCoordinates(Indice1)
+            Y1 = VertexCoordinates(Indice1 + 1)
+            Z1 = VertexCoordinates(Indice1 + 2)
+
+        End If
+
+        If i = VertexCount - 2 Then
+
+            X2 = PFinal.X
+            Y2 = PFinal.Y
+            Z2 = PFinal.Z
+
+        Else
+
+            X2 = VertexCoordinates(Indice2)
+            Y2 = VertexCoordinates(Indice2 + 1)
+            Z2 = VertexCoordinates(Indice2 + 2)
+
+        End If
+
+        WriteDXFLineCoordinates(
+            X1, Y1, Z1,
+            X2, Y2, Z2,
+            LayerName,
+            File,
+            R, G, B)
+
+        Total += 1
+
+    Next
+
+End Sub
+
+
+'=========================================================
+' ARCO ELIPTICO - ROTINA ORIGINAL
+'=========================================================
+
+Sub WriteDXFEllipticalArc(
+    oEdge As Inventor.Edge,
+    LayerName As String,
+    File As StreamWriter,
+    R As Integer,
+    G As Integer,
+    B As Integer,
+    TOLERANCIA_ELIPSE_MM As Double,
+    ByRef Total As Integer)
+
+    Dim oEllipse As Inventor.EllipticalArc =
+        CType(oEdge.Geometry, Inventor.EllipticalArc)
+
+    Dim Centro(2) As Double
+    Dim EixoMaior(2) As Double
+    Dim EixoMenor(2) As Double
+
+    Dim RaioMaior As Double = 0
+    Dim RaioMenor As Double = 0
+    Dim AnguloInicial As Double = 0
+    Dim AnguloVarredura As Double = 0
+
+    oEllipse.GetEllipticalArcData(
+        Centro,
+        EixoMaior,
+        EixoMenor,
+        RaioMaior,
+        RaioMenor,
+        AnguloInicial,
+        AnguloVarredura)
+
+    If RaioMaior <= 0 OrElse RaioMenor <= 0 Then
+        Throw New Exception("Raios da elipse invalidos.")
+    End If
+
+    If Math.Abs(AnguloVarredura) < 0.000000001 Then
+        Throw New Exception("Varredura eliptica nula.")
+    End If
+
+    Dim PInicial As Inventor.Point =
+        oEdge.StartVertex.Point
+
+    Dim PFinal As Inventor.Point =
+        oEdge.StopVertex.Point
+
+    Dim XInicio As Double
+    Dim YInicio As Double
+    Dim ZInicio As Double
+
+    CalcularPontoElipse(
+        Centro,
+        EixoMaior,
+        EixoMenor,
+        RaioMaior,
+        RaioMenor,
+        AnguloInicial,
+        XInicio,
+        YInicio,
+        ZInicio)
+
+    Dim DistInicio As Double =
+        Distancia3D(
+            XInicio, YInicio, ZInicio,
+            PInicial.X, PInicial.Y, PInicial.Z)
+
+    Dim DistFinal As Double =
+        Distancia3D(
+            XInicio, YInicio, ZInicio,
+            PFinal.X, PFinal.Y, PFinal.Z)
+
+    If DistFinal < DistInicio Then
+
+        AnguloInicial =
+            AnguloInicial + AnguloVarredura
+
+        AnguloVarredura =
+            -AnguloVarredura
+
+    End If
+
+    Dim ToleranciaCM As Double =
+        TOLERANCIA_ELIPSE_MM / 10.0
+
+    Dim RaioMaximo As Double = RaioMaior
+
+    Dim PassoAngular As Double =
+        Math.Sqrt(8.0 * ToleranciaCM / RaioMaximo)
+
+    If PassoAngular <= 0 Then
+        Throw New Exception("Passo angular invalido.")
+    End If
+
+    Dim Quantidade As Integer =
+        CInt(Math.Ceiling(
+            Math.Abs(AnguloVarredura) / PassoAngular))
+
+    If Quantidade < 1 Then Quantidade = 1
+
+    If Quantidade > 100000 Then
+        Throw New Exception(
+            "A elipse exigiria mais de 100000 segmentos.")
+    End If
+
+    Dim XAnterior As Double = PInicial.X
+    Dim YAnterior As Double = PInicial.Y
+    Dim ZAnterior As Double = PInicial.Z
+
+    For i As Integer = 1 To Quantidade
+
+        Dim Fracao As Double =
+            CDbl(i) / CDbl(Quantidade)
+
+        Dim Angulo As Double =
+            AnguloInicial +
+            (AnguloVarredura * Fracao)
+
+        Dim XAtual As Double
+        Dim YAtual As Double
+        Dim ZAtual As Double
+
+        If i = Quantidade Then
+
+            XAtual = PFinal.X
+            YAtual = PFinal.Y
+            ZAtual = PFinal.Z
+
+        Else
+
+            CalcularPontoElipse(
+                Centro,
+                EixoMaior,
+                EixoMenor,
+                RaioMaior,
+                RaioMenor,
+                Angulo,
+                XAtual,
+                YAtual,
+                ZAtual)
+
+        End If
+
+        WriteDXFLineCoordinates(
+            XAnterior, YAnterior, ZAnterior,
+            XAtual, YAtual, ZAtual,
+            LayerName,
+            File,
+            R, G, B)
+
+        Total += 1
+
+        XAnterior = XAtual
+        YAnterior = YAtual
+        ZAnterior = ZAtual
+
+    Next
+
+End Sub
+
+
+'=========================================================
+' CALCULAR PONTO DA ELIPSE
+'=========================================================
+
+Sub CalcularPontoElipse(
+    Centro() As Double,
+    EixoMaior() As Double,
+    EixoMenor() As Double,
+    RaioMaior As Double,
+    RaioMenor As Double,
+    Angulo As Double,
+    ByRef X As Double,
+    ByRef Y As Double,
+    ByRef Z As Double)
+
+    X = Centro(0) +
+        EixoMaior(0) * RaioMaior * Math.Cos(Angulo) +
+        EixoMenor(0) * RaioMenor * Math.Sin(Angulo)
+
+    Y = Centro(1) +
+        EixoMaior(1) * RaioMaior * Math.Cos(Angulo) +
+        EixoMenor(1) * RaioMenor * Math.Sin(Angulo)
+
+    Z = Centro(2) +
+        EixoMaior(2) * RaioMaior * Math.Cos(Angulo) +
+        EixoMenor(2) * RaioMenor * Math.Sin(Angulo)
+
+End Sub
+
+
+'=========================================================
+' DISTANCIA ENTRE DOIS PONTOS 3D
+'=========================================================
+
+Function Distancia3D(
+    X1 As Double, Y1 As Double, Z1 As Double,
+    X2 As Double, Y2 As Double, Z2 As Double) As Double
+
+    Dim DX As Double = X2 - X1
+    Dim DY As Double = Y2 - Y1
+    Dim DZ As Double = Z2 - Z1
+
+    Return Math.Sqrt(
+        DX * DX + DY * DY + DZ * DZ)
+
+End Function
+
+
+'=========================================================
+' TEXTOS - ENTIDADE DXF TEXT
+' SEMPRE VERDE RGB (77,166,77)
+'=========================================================
+
+Sub DXFAddText(
+    File As StreamWriter,
+    TextToAdd As String,
+    PosX As Double,
+    PosY As Double)
+
+    File.WriteLine("0")
+    File.WriteLine("TEXT")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbEntity")
+
+    File.WriteLine("8")
+    File.WriteLine("TEXT")
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(77, 166, 77))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbText")
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(PosX))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(PosY))
+
+    File.WriteLine("30")
+    File.WriteLine("0")
+
+    File.WriteLine("40")
+    File.WriteLine("3.55")
+
+    File.WriteLine("1")
+    File.WriteLine(TextToAdd)
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbText")
+
+End Sub
+
+
+'=========================================================
+' ESPESSURA DA CHAPA
+'=========================================================
+
+Function GetSheetThickness(
+    oDoc As Inventor.PartDocument) As Double
+
+    Dim oSMDef As Inventor.SheetMetalComponentDefinition =
+        TryCast(
+            oDoc.ComponentDefinition,
+            Inventor.SheetMetalComponentDefinition)
+
+    If oSMDef Is Nothing Then
+        Throw New Exception(
+            "O arquivo nao e uma peca de chapa metalica.")
+    End If
+
+    Return oSMDef.Thickness.Value * 10
+
+End Function
+
+
+'=========================================================
+' RGB DXF TRUE COLOR
+'=========================================================
+
+Function DXFColorRGB(
+    R As Integer,
+    G As Integer,
+    B As Integer) As Integer
+
+    Return (R * 65536) + (G * 256) + B
+
+End Function
+
+
+'=========================================================
+' NORMALIZAR ANGULO
+'=========================================================
+
+Function NormalizeAngle(Angle As Double) As Double
+
+    While Angle < 0
+        Angle += 360
+    End While
+
+    While Angle >= 360
+        Angle -= 360
+    End While
+
+    Return Angle
+
+End Function
+
+
+'=========================================================
+' FORMATO NUMERICO
+'=========================================================
+
+Function DXFNumber(Value As Double) As String
+
+    Return Value.ToString(
+        "0.################",
+        CultureInfo.InvariantCulture)
+
+End Function
+
+
+'=========================================================
+' FINALIZAR DXF
+'=========================================================
+
+Sub DXFFooter(File As StreamWriter)
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+    File.WriteLine("0")
+    File.WriteLine("EOF")
+
+End Sub
