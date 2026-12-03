@@ -1,0 +1,675 @@
+
+'=========================================================
+' EXPORTADOR DXF - INVENTOR 2020
+' ESPESSURA AUTOMATICA + CORES RGB
+'
+' CUT_OUTER = Contorno externo
+' CUT_INNER = Contornos internos
+' TEXT      = Textos verdes
+'
+' Unidade DXF: mm
+'
+' LINE + ARC + CIRCLE + SPLINE
+'=========================================================
+
+
+Sub Main()
+
+    Dim oDoc As Document = ThisDoc.Document
+
+    If oDoc.DocumentType <> DocumentTypeEnum.kPartDocumentObject Then
+
+        MessageBox.Show("Abra uma peca antes de executar.", "DXF")
+        Return
+
+    End If
+
+    '=====================================================
+    ' IDENTIFICAR ESPESSURA DA CHAPA
+    '=====================================================
+
+    Dim oPart As PartDocument = CType(oDoc, PartDocument)
+
+    Dim EspessuraMM As Double
+
+    Try
+
+        EspessuraMM = GetSheetThickness(oPart)
+
+    Catch ex As Exception
+
+        MessageBox.Show( _
+            "Erro ao identificar espessura:" & vbCrLf & ex.Message, _
+            "DXF")
+
+        Return
+
+    End Try
+
+    '=====================================================
+    ' IDENTIFICAR COR RGB
+    '=====================================================
+
+    Dim R As Integer
+    Dim G As Integer
+    Dim B As Integer
+
+    If Not GetThicknessColor(EspessuraMM, R, G, B) Then
+
+        MessageBox.Show( _
+            "Espessura nao cadastrada: " & _
+            EspessuraMM.ToString("0.00") & " mm", _
+            "DXF")
+
+        Return
+
+    End If
+
+    '=====================================================
+    ' SELECIONAR FACE
+    '=====================================================
+
+    ThisApplication.StatusBarText = "Selecione uma face plana"
+
+    Dim entity As Object
+
+    entity = ThisApplication.CommandManager.Pick( _
+        SelectionFilterEnum.kPartFaceFilter, _
+        "Select a planar face to export as DXF")
+
+    If entity Is Nothing Then Return
+
+    Dim oFace As Face = TryCast(entity, Face)
+
+    If oFace Is Nothing Then Return
+
+    If oFace.SurfaceType <> SurfaceTypeEnum.kPlaneSurface Then
+
+        MessageBox.Show("A face selecionada nao e plana.", "DXF")
+        Return
+
+    End If
+
+    '=====================================================
+    ' NOME DO ARQUIVO
+    '=====================================================
+
+    Dim DXF_FileName As String
+
+    DXF_FileName = ThisDoc.PathAndFileName(False) & ".dxf"
+
+    '=====================================================
+    ' EXPORTAR DXF
+    '=====================================================
+
+    Try
+
+        ProcessFace(oFace, DXF_FileName, R, G, B)
+
+        MessageBox.Show( _
+            "DXF exportado com sucesso:" & vbCrLf & _
+            DXF_FileName & vbCrLf & vbCrLf & _
+            "Espessura: " & EspessuraMM.ToString("0.00") & " mm" & vbCrLf & _
+            "RGB: " & R & "," & G & "," & B, _
+            "Exportacao DXF")
+
+    Catch ex As Exception
+
+        MessageBox.Show( _
+            "Erro na exportacao:" & vbCrLf & ex.Message, _
+            "DXF")
+
+    End Try
+
+End Sub
+
+
+'=========================================================
+' PROCESSAMENTO DA FACE
+'=========================================================
+
+Sub ProcessFace(oFace As Face, _
+                DXF_FileName As String, _
+                R As Integer, _
+                G As Integer, _
+                B As Integer)
+
+    Dim File As New System.IO.StreamWriter( _
+        DXF_FileName, False, System.Text.Encoding.ASCII)
+
+    Try
+
+        DXFHeader(File)
+
+        DXFCreateLayers(File)
+
+        For Each oEL As EdgeLoop In oFace.EdgeLoops
+
+            Dim LayerName As String
+
+            If oEL.IsOuterEdgeLoop Then
+
+                LayerName = "CUT_OUTER"
+
+            Else
+
+                LayerName = "CUT_INNER"
+
+            End If
+
+            For Each oEdge As Edge In oEL.Edges
+
+                Select Case oEdge.GeometryType
+
+                    Case CurveTypeEnum.kLineCurve, _
+                         CurveTypeEnum.kLineSegmentCurve
+
+                        WriteDXFLine(oEdge, LayerName, File, R, G, B)
+
+                    Case CurveTypeEnum.kBSplineCurve
+
+                        WriteDXFSpline(oEdge, LayerName, File, R, G, B)
+
+                    Case CurveTypeEnum.kCircularArcCurve
+
+                        WriteDXFArc(oEdge, LayerName, File, R, G, B)
+
+                    Case CurveTypeEnum.kCircleCurve
+
+                        WriteDXFCircle(oEdge, LayerName, File, R, G, B)
+
+                    Case Else
+
+                        Logger.Info("Geometria nao suportada: " & _
+                            oEdge.GeometryType.ToString())
+
+                End Select
+
+            Next
+
+        Next
+
+        '=================================================
+        ' TEXTOS
+        '=================================================
+
+        DXFAddText(File, "Text Line 1", 0, 0)
+        DXFAddText(File, "Text Line 2", 0, -5)
+        DXFAddText(File, "Text Line 3", 0, -10)
+        DXFAddText(File, "Text Line 4", 0, -15)
+        DXFAddText(File, "Text Line 5", 0, -20)
+
+        DXFFooter(File)
+
+    Finally
+
+        File.Close()
+
+    End Try
+
+End Sub
+
+
+'=========================================================
+' CABECALHO DXF
+'=========================================================
+
+Sub DXFHeader(File As System.IO.StreamWriter)
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("HEADER")
+
+    File.WriteLine("9")
+    File.WriteLine("$INSUNITS")
+    File.WriteLine("70")
+    File.WriteLine("4")
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("TABLES")
+
+End Sub
+
+
+'=========================================================
+' LAYERS
+'=========================================================
+
+Sub DXFCreateLayers(File As System.IO.StreamWriter)
+
+    File.WriteLine("0")
+    File.WriteLine("TABLE")
+    File.WriteLine("2")
+    File.WriteLine("LAYER")
+    File.WriteLine("70")
+    File.WriteLine("3")
+
+    DXFAddLayer(File, "CUT_OUTER", 1)
+    DXFAddLayer(File, "CUT_INNER", 3)
+    DXFAddLayer(File, "TEXT", 7)
+
+    File.WriteLine("0")
+    File.WriteLine("ENDTAB")
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+    File.WriteLine("0")
+    File.WriteLine("SECTION")
+    File.WriteLine("2")
+    File.WriteLine("ENTITIES")
+
+End Sub
+
+
+Sub DXFAddLayer(File As System.IO.StreamWriter, _
+                LayerName As String, _
+                LayerColor As Integer)
+
+    File.WriteLine("0")
+    File.WriteLine("LAYER")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbSymbolTableRecord")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbLayerTableRecord")
+
+    File.WriteLine("2")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("70")
+    File.WriteLine("0")
+
+    File.WriteLine("62")
+    File.WriteLine(LayerColor)
+
+    File.WriteLine("6")
+    File.WriteLine("CONTINUOUS")
+
+End Sub
+
+
+'=========================================================
+' LINHAS
+'=========================================================
+
+Sub WriteDXFLine(oEdge As Edge, _
+                 LayerName As String, _
+                 File As System.IO.StreamWriter, _
+                 R As Integer, G As Integer, B As Integer)
+
+    Dim oStart As Point = oEdge.StartVertex.Point
+    Dim oStop As Point = oEdge.StopVertex.Point
+
+    File.WriteLine("0")
+    File.WriteLine("LINE")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(oStart.X * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(oStart.Y * 10))
+
+    File.WriteLine("30")
+    File.WriteLine("0")
+
+    File.WriteLine("11")
+    File.WriteLine(DXFNumber(oStop.X * 10))
+
+    File.WriteLine("21")
+    File.WriteLine(DXFNumber(oStop.Y * 10))
+
+    File.WriteLine("31")
+    File.WriteLine("0")
+
+End Sub
+
+
+'=========================================================
+' ARCOS
+'=========================================================
+
+Sub WriteDXFArc(oEdge As Edge, _
+                LayerName As String, _
+                File As System.IO.StreamWriter, _
+                R As Integer, G As Integer, B As Integer)
+
+    Dim oArc As Arc3d = CType(oEdge.Geometry, Arc3d)
+
+    Dim C As Point = oArc.Center
+
+    Dim A1 As Double = Math.Atan2( _
+        oArc.StartPoint.Y - C.Y, _
+        oArc.StartPoint.X - C.X) * 180 / Math.PI
+
+    Dim A2 As Double = Math.Atan2( _
+        oArc.EndPoint.Y - C.Y, _
+        oArc.EndPoint.X - C.X) * 180 / Math.PI
+
+    If oArc.Normal.Z < 0 Then
+
+        Dim T As Double = A1
+        A1 = A2
+        A2 = T
+
+    End If
+
+    A1 = NormalizeAngle(A1)
+    A2 = NormalizeAngle(A2)
+
+    File.WriteLine("0")
+    File.WriteLine("ARC")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(C.X * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(C.Y * 10))
+
+    File.WriteLine("30")
+    File.WriteLine("0")
+
+    File.WriteLine("40")
+    File.WriteLine(DXFNumber(oArc.Radius * 10))
+
+    File.WriteLine("50")
+    File.WriteLine(DXFNumber(A1))
+
+    File.WriteLine("51")
+    File.WriteLine(DXFNumber(A2))
+
+End Sub
+
+
+'=========================================================
+' CIRCULOS
+'=========================================================
+
+Sub WriteDXFCircle(oEdge As Edge, _
+                   LayerName As String, _
+                   File As System.IO.StreamWriter, _
+                   R As Integer, G As Integer, B As Integer)
+
+    Dim oCircle As Circle = CType(oEdge.Geometry, Circle)
+
+    File.WriteLine("0")
+    File.WriteLine("CIRCLE")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(oCircle.Center.X * 10))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(oCircle.Center.Y * 10))
+
+    File.WriteLine("30")
+    File.WriteLine("0")
+
+    File.WriteLine("40")
+    File.WriteLine(DXFNumber(oCircle.Radius * 10))
+
+End Sub
+
+
+'=========================================================
+' TEXTOS - VERDE RGB 77,166,77
+'=========================================================
+
+Sub DXFAddText(File As System.IO.StreamWriter, _
+               TextToAdd As String, _
+               PosX As Double, _
+               PosY As Double)
+
+    File.WriteLine("0")
+    File.WriteLine("TEXT")
+
+    File.WriteLine("8")
+    File.WriteLine("TEXT")
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(77, 166, 77))
+
+    File.WriteLine("10")
+    File.WriteLine(DXFNumber(PosX))
+
+    File.WriteLine("20")
+    File.WriteLine(DXFNumber(PosY))
+
+    File.WriteLine("30")
+    File.WriteLine("0")
+
+    File.WriteLine("40")
+    File.WriteLine("3.55")
+
+    File.WriteLine("1")
+    File.WriteLine(TextToAdd)
+
+End Sub
+
+
+'=========================================================
+' SPLINE -> LWPOLYLINE
+'=========================================================
+
+Sub WriteDXFSpline(oEdge As Edge, _
+                   LayerName As String, _
+                   File As System.IO.StreamWriter, _
+                   R As Integer, G As Integer, B As Integer)
+
+    Dim VertexCount As Long
+    Dim SegmentCount As Long
+
+    Dim VertexCoords() As Double = {}
+    Dim VertexIndices() As Integer = {}
+
+    ' Tolerancia de aproximacao em cm
+
+    oEdge.CalculateStrokes(0.001, _
+                           VertexCount, _
+                           SegmentCount, _
+                           VertexCoords, _
+                           VertexIndices)
+
+    If VertexCount < 2 Then Return
+
+    File.WriteLine("0")
+    File.WriteLine("LWPOLYLINE")
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbEntity")
+
+    File.WriteLine("8")
+    File.WriteLine(LayerName)
+
+    File.WriteLine("420")
+    File.WriteLine(DXFColorRGB(R, G, B))
+
+    File.WriteLine("100")
+    File.WriteLine("AcDbPolyline")
+
+    File.WriteLine("90")
+    File.WriteLine(VertexCount)
+
+    File.WriteLine("70")
+    File.WriteLine("0")
+
+    For i As Integer = 0 To CInt(VertexCount) - 1
+
+        Dim X As Double = VertexCoords(i * 3) * 10
+        Dim Y As Double = VertexCoords(i * 3 + 1) * 10
+
+        File.WriteLine("10")
+        File.WriteLine(DXFNumber(X))
+
+        File.WriteLine("20")
+        File.WriteLine(DXFNumber(Y))
+
+    Next
+
+End Sub
+
+
+'=========================================================
+' IDENTIFICACAO DA ESPESSURA
+'=========================================================
+
+Function GetSheetThickness(oDoc As PartDocument) As Double
+
+    Dim oSMDef As SheetMetalComponentDefinition
+
+    oSMDef = CType(oDoc.ComponentDefinition, SheetMetalComponentDefinition)
+
+    Return oSMDef.Thickness.Value * 10
+
+End Function
+
+
+'=========================================================
+' ASSOCIACAO ESPESSURA X COR RGB
+'=========================================================
+
+Function GetThicknessColor( _
+    EspessuraMM As Double, _
+    ByRef R As Integer, _
+    ByRef G As Integer, _
+    ByRef B As Integer) As Boolean
+
+    R = 0
+    G = 0
+    B = 0
+
+    If Math.Abs(EspessuraMM - 1.2) < 0.05 Then
+
+        R = 77
+        G = 255
+        B = 77
+
+    ElseIf Math.Abs(EspessuraMM - 1.5) < 0.05 Then
+
+        R = 255
+        G = 166
+        B = 211
+
+    ElseIf Math.Abs(EspessuraMM - 2.0) < 0.05 Then
+
+        R = 255
+        G = 255
+        B = 121
+
+    ElseIf Math.Abs(EspessuraMM - 3.0) < 0.05 Then
+
+        R = 255
+        G = 166
+        B = 166
+
+    ElseIf Math.Abs(EspessuraMM - 4.0) < 0.05 Then
+
+        R = 166
+        G = 77
+        B = 255
+
+    ElseIf Math.Abs(EspessuraMM - 5.0) < 0.05 Then
+
+        R = 77
+        G = 166
+        B = 166
+
+    ElseIf Math.Abs(EspessuraMM - 6.0) < 0.05 Then
+
+        R = 255
+        G = 166
+        B = 121
+
+    Else
+
+        Return False
+
+    End If
+
+    Return True
+
+End Function
+
+
+'=========================================================
+' RGB PARA TRUE COLOR DXF
+'=========================================================
+
+Function DXFColorRGB(R As Integer, _
+                     G As Integer, _
+                     B As Integer) As Integer
+
+    Return (R * 65536) + (G * 256) + B
+
+End Function
+
+
+'=========================================================
+' NORMALIZAR ANGULO
+'=========================================================
+
+Function NormalizeAngle(Angle As Double) As Double
+
+    While Angle < 0
+        Angle += 360
+    End While
+
+    While Angle >= 360
+        Angle -= 360
+    End While
+
+    Return Angle
+
+End Function
+
+
+'=========================================================
+' FORMATAR NUMEROS DXF
+'=========================================================
+
+Function DXFNumber(Value As Double) As String
+
+    Return Value.ToString( _
+        "0.################", _
+        System.Globalization.CultureInfo.InvariantCulture)
+
+End Function
+
+
+'=========================================================
+' FINALIZACAO
+'=========================================================
+
+Sub DXFFooter(File As System.IO.StreamWriter)
+
+    File.WriteLine("0")
+    File.WriteLine("ENDSEC")
+
+    File.WriteLine("0")
+    File.WriteLine("EOF")
+
+End Sub
